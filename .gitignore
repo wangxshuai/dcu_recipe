@@ -9,3 +9,7 @@ __pycache__/
 dist/
 dist-repaired/
 .vscode/
+
+# Local HCU build dependencies and runtime evidence
+.build-deps/
+integration-logs/
