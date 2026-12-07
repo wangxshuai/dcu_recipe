@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import os
+import math
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,9 @@ from main import PreparedRequest, RequestError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_URL = os.environ.get("DEEPINFER_RECIPE_BACKEND", "http://127.0.0.1:18180").rstrip("/")
+BACKEND_TIMEOUT = float(os.environ.get("DEEPINFER_RECIPE_TIMEOUT", "21600"))
+if not math.isfinite(BACKEND_TIMEOUT) or BACKEND_TIMEOUT <= 0:
+    raise ValueError("DEEPINFER_RECIPE_TIMEOUT must be a positive finite number")
 TOKENIZER_PATH = Path(os.environ.get("DEEPINFER_RECIPE_TOKENIZER", str(ROOT / "static/tokenizers/v41/tokenizer.json")))
 TOKENIZER = Tokenizer.from_file(str(TOKENIZER_PATH))
 ENCODING = DeepseekV41Encoding().with_tokenizer(TOKENIZER)
@@ -47,7 +51,7 @@ async def deepinfer_inference(request: PreparedRequest):
     # Full generation is serial. SSE transports the returned real text; it does
     # not claim incremental model-token streaming or concurrent engine scheduling.
     async with LOCK:
-        async with httpx.AsyncClient(timeout=600, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT, trust_env=False) as client:
             try:
                 health_response = await client.get(BACKEND_URL + "/health")
                 health_response.raise_for_status()

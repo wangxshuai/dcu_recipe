@@ -2,6 +2,8 @@
 
 本仓库与 [DeepInfer HCU](https://github.com/wangxshuai/deepseekv41_hcu) 配套使用：recipe 负责请求协议转换、V4.1 提示词编码与图像预处理，DeepInfer 引擎负责模型推理，生成结果再由 recipe 解析为 API 响应。
 
+BW1000 两节点 W4A8 开发环境使用 [recipe 统一服务入口](docs/bw1000-serving.zh.md)；下文的 FP8 容器步骤对应原验证环境。
+
 ## 环境和目录
 
 以下命令针对已验证的 `deepseekv41-1112` 容器。recipe 位于 `/root/wangxian/dcu_recipe`；包含对接代码的 DeepInfer 位于 `/root/wangxian/DeepInfer-recipe-main-20261206`。模型为 `/data_add2/DeepSeek-V4.1-Flash-Channel-FP8`。

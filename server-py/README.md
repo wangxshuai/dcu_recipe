@@ -27,6 +27,7 @@ python -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
 |---|---|---|
 | `DEEPINFER_RECIPE_BACKEND` | `http://127.0.0.1:18180` | 兼容 DeepInfer 引擎地址，末尾 `/` 会被移除 |
 | `DEEPINFER_RECIPE_TOKENIZER` | 仓库内 `static/tokenizers/v41/tokenizer.json` | V4.1 tokenizer 文件，可用绝对路径覆盖 |
+| `DEEPINFER_RECIPE_TIMEOUT` | `21600` 秒 | 一次完整后端生成的等待时间，必须是正有限数 |
 
 ## 启动真实推理前端
 
