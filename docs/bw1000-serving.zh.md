@@ -76,7 +76,9 @@ curl --noproxy '*' -sS http://127.0.0.1:18177/v1/chat/completions \
 ```
 
 还提供 `/v1/responses`、`/v1/messages`；图片和工具格式见
-[前端说明](../server-py/README.md)。后端保留原始推理、工具及结束标记，交给 recipe 解析。
+[前端说明](../server-py/README.md)。后端只返回 token IDs 和推理元数据，
+recipe 使用 Rust StreamProcessor 自带的 tokenizer 解码和解析协议标记。
+输入聊天模板和编码、输出解码、SSE 及工具解析均由 recipe 完成。
 生成输出上限受实际剩余上下文限制，没有固定1024-token上限。
 `DEEPINFER_RECIPE_TIMEOUT` 配置一次完整后端生成的等待秒数，默认21600，必须是正有限数。
 

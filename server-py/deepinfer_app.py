@@ -78,13 +78,15 @@ async def deepinfer_inference(request: PreparedRequest):
         raise RequestError("DeepInfer returned empty or non-finite generation", 502)
     yield InferenceChunk.ready(prompt_usage=PromptUsage(prompt_tokens=result["prompt_tokens"]),
                                system_fingerprint="deepinfer-hcu-recipe")
-    # The engine reports EOS through finish_reason; it is not response text.
-    # Preserve all reasoning/tool markers, including literal interior EOS text.
-    text = result["raw_text"]
-    eos = "<｜end▁of▁sentence｜>"
-    if result["finish_reason"] == "stop" and result["token_ids"][-1] == 1 and text.endswith(eos):
-        text = text[:-len(eos)]
-    yield InferenceChunk.text(text, token_count=result["generated_tokens"])
+    # Decoding belongs to Recipe's Rust stream processor, not the GPU backend.
+    # Account for a final real EOS without exposing its spelling as response text.
+    ids = result["token_ids"]
+    terminal_eos = result["finish_reason"] == "stop" and ids[-1] == 1
+    content_ids = ids[:-1] if terminal_eos else ids
+    if content_ids:
+        yield InferenceChunk.tokens(content_ids)
+    if terminal_eos:
+        yield InferenceChunk.text("", token_count=1)
     reason = InferenceFinishReason.Stop if result["finish_reason"] == "stop" else InferenceFinishReason.Length
     yield InferenceChunk.finish(reason)
 
@@ -93,7 +95,7 @@ OPTIONS = (ConversionOptions().with_default_thinking_mode(False)
     .with_model_versions_by_name({"DeepSeek-V4.1-Flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-v41": ModelVersion.DeepseekV41Flash}))
-app = create_app(infer=deepinfer_inference, options=OPTIONS)
+app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TOKENIZER)
 
 
 @app.get("/health")

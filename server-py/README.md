@@ -82,7 +82,7 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 - `stream=false` 返回 JSON；`stream=true` 返回 SSE，但 SSE 在真实生成完成后发送，不是逐 token 引擎流式输出。curl 可加 `-N` 查看 SSE。
 - 普通工具的 auto、required 和指定函数选择通过 recipe 提示词与解析器处理；外部智能体负责执行工具并回传结果。
 - 协议 logprobs、JSON/正则约束解码和 `strict=true` 工具 schema 尚不支持，请求会被明确拒绝。
-- 适配器仅移除实际 EOS token 对应的句末结束标记，保留推理及工具标记供协议层解析。
+- 后端只返回 token IDs；适配器按 token ID 处理实际结束 EOS 并计入用量，其余 token 由 recipe 的 Rust StreamProcessor 解码和解析，不依赖后端 raw_text。
 
 更多接口细节与原环境验证范围见[对接指南](../docs/deepinfer-integration.zh.md)。
 
