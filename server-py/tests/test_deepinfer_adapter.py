@@ -4,6 +4,7 @@ import json
 import httpx
 import pytest
 import deepinfer_app as bridge
+from main import prepare_request, RequestError
 
 
 def request_body(protocol, stream=False):
@@ -48,3 +49,33 @@ def test_model_alias_rejects_v4():
             response=await session.post("/v1/chat/completions",json=body)
             assert response.status_code==400
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("choice", ["auto", "required", {"type": "function", "function": {"name": "weather"}}])
+def test_non_strict_tools_reach_backend(choice):
+    body = request_body("chat/completions")
+    body.update(tools=[{"type": "function", "function": {"name": "weather",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], tool_choice=choice)
+    prepared = prepare_request("chat_completions", json.dumps(body).encode(), options=bridge.OPTIONS)
+    command = bridge.encode_request(prepared, {"max_model_len": 4096, "max_tokens": 4095})
+    assert command["prompt_token_ids"][0] == 0
+    assert command["prompt_token_ids"].count(0) == 1
+    assert command["max_tokens"] == 16
+
+
+def test_strict_tool_schema_is_not_silently_ignored():
+    body = request_body("chat/completions")
+    body["tools"] = [{"type": "function", "function": {"name": "weather", "strict": True,
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                       "required": ["city"], "additionalProperties": False}}}]
+    prepared = prepare_request("chat_completions", json.dumps(body).encode(), options=bridge.OPTIONS)
+    with pytest.raises(RequestError, match="Strict tool"):
+        bridge.encode_request(prepared, {"max_model_len": 4096, "max_tokens": 4095})
+
+
+def test_json_constraint_is_not_silently_ignored():
+    body = request_body("chat/completions")
+    body["response_format"] = {"type": "json_object"}
+    prepared = prepare_request("chat_completions", json.dumps(body).encode(), options=bridge.OPTIONS)
+    with pytest.raises(RequestError, match="Constrained decoding"):
+        bridge.encode_request(prepared, {"max_model_len": 4096, "max_tokens": 4095})
