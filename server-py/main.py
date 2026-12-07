@@ -218,7 +218,6 @@ def sse_frame(event: str | None, data: str) -> str:
 def create_app(
     infer: Inference = mock_inference, *, options: ConversionOptions | None = None,
     output_tokenizer: Tokenizer | None = None,
-    max_request_bytes: int | None = None,
 ) -> FastAPI:
     """Create a server using an asynchronous inference iterator.
 
@@ -233,8 +232,6 @@ def create_app(
     The backend owns cancellation protection for asynchronous cleanup inside
     its own iterator. The server protects the explicit aclose() call.
     """
-    if max_request_bytes is not None and (type(max_request_bytes) is not int or max_request_bytes <= 0):
-        raise ValueError("max_request_bytes must be a positive integer")
     app = FastAPI(title="deepseek-recipe", version="0.1.0")
 
     @app.exception_handler(ConversionError)
@@ -255,16 +252,7 @@ def create_app(
 
     def api_handler(protocol: str) -> Callable[[Request], Awaitable[Response]]:
         async def handler(request: Request) -> Response:
-            if max_request_bytes is None:
-                body = await request.body()
-            else:
-                parts, size = [], 0
-                async for part in request.stream():
-                    size += len(part)
-                    if size > max_request_bytes:
-                        raise RequestError("Request body exceeds the configured byte limit", 413)
-                    parts.append(part)
-                body = b"".join(parts)
+            body = await request.body()
             prepared = await run_in_threadpool(prepare_request, protocol, body, options=options)
             output = response_body(prepared, infer, output_tokenizer)
             if prepared.stream:
