@@ -18,7 +18,7 @@ python -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
 ```
 
 已有虚拟环境可直接激活；其他检出目录相应修改 `cd` 路径。`.venv`、原生依赖及编译产物不随仓库分发。
-此前容器中已有依赖和 wheel 的复用方式见[根目录说明](../README.zh.md#安装或重新编译)。
+此前容器中已有依赖和 wheel 的复用方式见[根目录说明](../README.md#安装或重新编译)。
 
 `deepinfer_app.py` 根据自身文件位置定位仓库根目录，默认加载
 `static/tokenizers/v41/tokenizer.json`，不依赖当前工作目录。

@@ -108,4 +108,4 @@ for chunk in chunks:
 processor.close()
 ```
 
-支持范围见[项目 README](../README.zh.md)，API 约定见 [Rust API 文档](https://docs.rs/deepseek-recipe)。
+支持范围见[项目 README](../README.md)，API 约定见 [Rust API 文档](https://docs.rs/deepseek-recipe)。

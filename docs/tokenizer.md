@@ -229,5 +229,5 @@ for chunk in chunks:
 processor.close()
 ```
 
-See the [project README](../README.zh.md) for supported scope and the
+See the [project README](../README.md) for supported scope and the
 [response streaming](streaming.md) guide for the full chunk sequence.
