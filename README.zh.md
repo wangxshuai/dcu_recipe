@@ -1,7 +1,5 @@
 # dcu_recipe
 
-[English](README.md) | **中文**
-
 本仓库与 [DeepInfer HCU](https://github.com/wangxshuai/deepseekv41_hcu) 配套使用：recipe 负责请求协议转换、V4.1 提示词编码与图像预处理，DeepInfer 引擎负责模型推理，生成结果再由 recipe 解析为 API 响应。
 
 ## 环境和目录
