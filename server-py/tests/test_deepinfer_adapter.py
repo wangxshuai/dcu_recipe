@@ -25,8 +25,9 @@ def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream):
         body=json.loads(request.content);captured.append(body)
         assert body["prompt_token_ids"][0] == 0 and body["prompt_token_ids"].count(0) == 1
         assert body["max_tokens"] == 16 and body["images"] == []
-        return httpx.Response(200,json={"raw_text":"北京。<｜end▁of▁sentence｜>","token_ids":[123,1],
-            "generated_tokens":2,"prompt_tokens":len(body["prompt_token_ids"]),"finite_logprobs":True,"finish_reason":"stop"})
+        ids = bridge.TOKENIZER.encode("北京。") + [1]
+        return httpx.Response(200,json={"token_ids":ids,
+            "generated_tokens":len(ids),"prompt_tokens":len(body["prompt_token_ids"]),"finite_logprobs":True,"finish_reason":"stop"})
     def client(**kwargs):
         return original(transport=httpx.MockTransport(engine),**kwargs)
     monkeypatch.setattr(bridge.httpx,"AsyncClient",client)
@@ -37,6 +38,12 @@ def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream):
             text=response.text if stream else json.dumps(response.json(),ensure_ascii=False)
             assert "北京" in text and "Hello world" not in text
             assert "<｜end▁of▁sentence｜>" not in text
+            if not stream:
+                payload = response.json()
+                usage_key = "output_tokens" if protocol == "responses" else "completion_tokens"
+                if protocol == "messages":
+                    usage_key = "output_tokens"
+                assert payload["usage"][usage_key] == len(bridge.TOKENIZER.encode("北京。")) + 1
             if stream: assert "data:" in text
     asyncio.run(run())
     assert len(captured)==1
