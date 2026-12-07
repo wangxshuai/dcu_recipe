@@ -15,29 +15,13 @@ from main import PreparedRequest, RequestError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_URL = os.environ.get("DEEPINFER_RECIPE_BACKEND", "http://127.0.0.1:18180").rstrip("/")
-BACKEND_UDS = os.environ.get("DEEPINFER_RECIPE_UDS")
 BACKEND_TIMEOUT = float(os.environ.get("DEEPINFER_RECIPE_TIMEOUT", "21600"))
 if not math.isfinite(BACKEND_TIMEOUT) or BACKEND_TIMEOUT <= 0:
     raise ValueError("DEEPINFER_RECIPE_TIMEOUT must be a positive finite number")
 TOKENIZER_PATH = Path(os.environ.get("DEEPINFER_RECIPE_TOKENIZER", str(ROOT / "static/tokenizers/v41/tokenizer.json")))
-
-def load_tokenizer(path):
-    # The checkpoint uses a different spelling for Recipe's image token129264.
-    data = json.loads(path.read_text())
-    for token in data["added_tokens"]:
-        if token["id"] == 129264 and token["content"] == "<｜deepseek_image｜>":
-            token.update(content="<｜image｜>", special=True)
-    return Tokenizer.from_str(json.dumps(data, ensure_ascii=False))
-
-
-TOKENIZER = load_tokenizer(TOKENIZER_PATH)
+TOKENIZER = Tokenizer.from_file(str(TOKENIZER_PATH))
 ENCODING = DeepseekV41Encoding().with_tokenizer(TOKENIZER)
 LOCK = asyncio.Lock()
-
-
-def backend_client(timeout):
-    transport = {"transport": httpx.AsyncHTTPTransport(uds=BACKEND_UDS)} if BACKEND_UDS else {}
-    return httpx.AsyncClient(timeout=timeout, trust_env=False, **transport)
 
 
 def encode_request(request: PreparedRequest, health: dict):
@@ -75,7 +59,7 @@ async def deepinfer_inference(request: PreparedRequest):
     # Full generation is serial. SSE transports the returned real text; it does
     # not claim incremental model-token streaming or concurrent engine scheduling.
     async with LOCK:
-        async with backend_client(BACKEND_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT, trust_env=False) as client:
             try:
                 health_response = await client.get(BACKEND_URL + "/health")
                 health_response.raise_for_status()
@@ -116,7 +100,7 @@ app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TO
 
 @app.get("/health")
 async def health():
-    async with backend_client(5) as client:
+    async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
         try:
             response = await client.get(BACKEND_URL + "/health")
             response.raise_for_status()

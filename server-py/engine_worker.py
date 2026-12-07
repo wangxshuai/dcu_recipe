@@ -1,28 +1,22 @@
-"""Recipe's private token transport for the two-node DeepInfer CP8 engine."""
+"""Recipe's loopback HTTP bridge for the two-node DeepInfer CP8 engine."""
 import argparse
 import base64
 from concurrent.futures import Future
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 from queue import Queue
-import socket
-import socketserver
 import sys
 import threading
 
 
-class EngineServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
-    def __init__(self, path, engine, commands):
+class EngineServer(ThreadingHTTPServer):
+    def __init__(self, port, engine, commands):
         self.capabilities = engine.capabilities()
         self.commands = commands
         self.lock = threading.Lock()
         self.stopping = False
-        super().__init__(str(path), Handler)
-        os.chmod(path, 0o600)
+        super().__init__(("127.0.0.1", port), Handler)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,20 +74,6 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(502, dict(error="Model generation failed"))
 
 
-def prepare_socket(path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.exists():
-        if not path.is_socket():
-            raise RuntimeError("Engine socket path is occupied by a file")
-        with socket.socket(socket.AF_UNIX) as probe:
-            try:
-                probe.connect(str(path))
-            except ConnectionRefusedError:
-                path.unlink()
-            else:
-                raise RuntimeError("An engine already owns this socket")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-repo", required=True)
@@ -101,7 +81,7 @@ def main():
     parser.add_argument("--session-dir", required=True)
     parser.add_argument("--node-rank", type=int, choices=(0, 1), required=True)
     parser.add_argument("--devices", default="0,1,2,3")
-    parser.add_argument("--socket", default=os.environ.get("DEEPINFER_RECIPE_UDS", "/tmp/wangxian-recipe-supernode2/engine.sock"))
+    parser.add_argument("--port", type=int, default=18180)
     parser.add_argument("--max-model-len", type=int, default=262176)
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--chunk-tokens", type=int, default=64000)
@@ -114,14 +94,12 @@ def main():
     if args.node_rank == 1:
         launch_remote_node(config)
         return
-    path = Path(args.socket)
-    prepare_socket(path)
     commands = Queue()
     engine = server = None
     try:
         # GPU calls keep their initialization thread; create listeners after model forks.
         engine = DeepInferEngine(config)
-        server = EngineServer(path, engine, commands)
+        server = EngineServer(args.port, engine, commands)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
             command, future = commands.get()
@@ -140,8 +118,6 @@ def main():
             server.server_close()
         if engine is not None:
             engine.close()
-        if server is not None:
-            path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
