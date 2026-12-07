@@ -75,6 +75,7 @@ def test_strict_tool_schema_is_not_silently_ignored():
 
 def test_json_constraint_is_not_silently_ignored():
     body = request_body("chat/completions")
+    body["messages"][0]["content"] = "请用 JSON 回答中国的首都。"
     body["response_format"] = {"type": "json_object"}
     prepared = prepare_request("chat_completions", json.dumps(body).encode(), options=bridge.OPTIONS)
     with pytest.raises(RequestError, match="Constrained decoding"):
