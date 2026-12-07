@@ -1,76 +1,96 @@
-# server-py
+# server-py：DeepInfer HTTP 前端
 
-A FastAPI example with Python mock inference. The server combines the Rust
-components exposed by `deepseek_recipe` for request conversion, prompt
-rendering, image resolution, and response processing. Request preparation and
-HTTP transport are implemented in [main.py](main.py).
+真实推理入口是 [`deepinfer_app.py`](deepinfer_app.py) 中的 `app`，启动模块为
+`deepinfer_app:app`。它复用 [`main.py`](main.py) 的协议转换、请求准备和响应处理，
+通过 HTTP 调用独立的 DeepInfer 引擎。直接启动 `main:app` 则使用原 mock 推理。
 
-## Usage
+## 安装和路径
 
-Use Python 3.10+ in a virtual environment and install the
-[Rust and OpenCV prerequisites](../docs/development.md#native-dependencies).
-From the repository root:
+需要 Python 3.10+，以及构建 `deepseek_recipe` 原生扩展所需的固定 Rust 工具链、
+OpenCV 和编译工具，详见[开发环境](../docs/development.md#native-dependencies)和
+[wheel 编译说明](../docs/build-python-wheel.md)。原生依赖就绪后，从仓库根目录安装：
 
-```sh
+```bash
+cd /public/home/wangxian1/dsv41/deepinfer/codexwork_1128/dcu_recipe
 python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
-python3 -m uvicorn main:app --app-dir server-py --host 127.0.0.1 --port 7777
+source .venv/bin/activate
+python -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
 ```
 
-Use `--host` and `--port` to change the listening address.
-On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` instead.
+已有虚拟环境可直接激活；其他检出目录相应修改 `cd` 路径。`.venv`、原生依赖及编译产物不随仓库分发。
+此前容器中已有依赖和 wheel 的复用方式见[根目录说明](../README.zh.md#安装或重新编译)。
 
-## API
+`deepinfer_app.py` 根据自身文件位置定位仓库根目录，默认加载
+`static/tokenizers/v41/tokenizer.json`，不依赖当前工作目录。
+
+| 配置 | 默认值 | 用途 |
+|---|---|---|
+| `DEEPINFER_RECIPE_BACKEND` | `http://127.0.0.1:18180` | 兼容 DeepInfer 引擎地址，末尾 `/` 会被移除 |
+| `DEEPINFER_RECIPE_TOKENIZER` | 仓库内 `static/tokenizers/v41/tokenizer.json` | V4.1 tokenizer 文件，可用绝对路径覆盖 |
+
+## 启动真实推理前端
+
+先启动兼容的 DeepInfer 引擎，并确认其 `GET /health` 能返回 `max_model_len`、
+`max_tokens`，`POST /infer` 能接收 token IDs 与图像并返回真实生成结果。
+仅有普通 OpenAI 兼容接口的服务不能直接作为此适配器的后端。
+引擎启动和接口约定见 [DeepInfer 对接指南](../docs/deepinfer-integration.zh.md)；
+其中 `/root/wangxian/...` 路径及 FP8 启动脚本针对原验证容器，在当前超算环境使用前须匹配实际引擎与权重配置。
+
+在另一终端，从仓库根目录启动前端：
+
+```bash
+cd /public/home/wangxian1/dsv41/deepinfer/codexwork_1128/dcu_recipe
+source .venv/bin/activate
+export DEEPINFER_RECIPE_BACKEND=http://127.0.0.1:18180
+export DEEPINFER_RECIPE_TOKENIZER="$PWD/static/tokenizers/v41/tokenizer.json"
+python -m uvicorn deepinfer_app:app --app-dir server-py \
+  --host 127.0.0.1 --port 18177
+```
+
+后端地址需从前端所在容器可达；后端在其他容器时修改 `DEEPINFER_RECIPE_BACKEND`。
+前端地址和端口由 uvicorn 的 `--host`、`--port` 指定。
+也可使用 `bash integration/start_frontend.sh`：脚本默认端口为18177，
+可用 `RECIPE_PORT` 覆盖，并通过 `integration/env.sh` 配置虚拟环境和原生库路径；
+使用前应确认这些路径适合当前容器。
+
+## 健康检查和请求
+
+```bash
+curl -sS http://127.0.0.1:18177/health
+curl -sS http://127.0.0.1:18177/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"中国的首都是哪里？"}],"max_tokens":32,"temperature":0}'
+```
+
+健康检查成功时包含 `mock: false`、`engine_mode: "serial"` 和后端健康信息；
+后端连接失败时返回503。支持以下接口：
 
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
 - `POST /v1/messages`
 
-All three protocols support JSON for `stream=false` and SSE for `stream=true`.
+接受模型名称 `deepseek-flash`、`DeepSeek-V4.1-Flash`、`deepseek-v41`，默认关闭思考模式。
+图片通过 Chat Completions 的 `image_url` 提供；前端解析后将图像字节以 base64 发送给引擎。
+完整图像请求见[对接指南](../docs/deepinfer-integration.zh.md#请求)。
 
-For example, in a second terminal:
+## 执行方式和限制
 
-```sh
-curl http://127.0.0.1:7777/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"Hello"}],"stream":false}'
+- 前端用 `DeepseekV41Encoding` 编码 prompt，要求恰有一个前导 BOS，再把 token IDs 交给引擎。
+- 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
+- 生成过程由进程内锁串行执行。单个前端进程应使用一个 uvicorn worker；多个进程不共享此锁，不能据此宣称引擎支持并发调度。
+- `stream=false` 返回 JSON；`stream=true` 返回 SSE，但 SSE 在真实生成完成后发送，不是逐 token 引擎流式输出。curl 可加 `-N` 查看 SSE。
+- 协议 logprobs 和约束解码尚不支持，请求会被明确拒绝。recipe 解析工具标记，但不执行工具。
+- 适配器仅移除实际 EOS token 对应的句末结束标记，保留推理及工具标记供协议层解析。
+
+更多接口细节与原环境验证范围见[对接指南](../docs/deepinfer-integration.zh.md)。
+
+## 关闭
+
+前端终端按 Ctrl+C。需要关闭配套引擎时，对实际后端地址调用：
+
+```bash
+curl -sS -X POST http://127.0.0.1:18180/shutdown
 ```
 
-The response contains the mock answer `Hello world!`. Set `"stream":true` and
-add `-N` to curl to inspect SSE output. No API key or model weights are
-required.
-
-## Custom inference
-
-Use `create_app(infer=...)` in [main.py](main.py) to supply a backend. The
-callback receives the server's `PreparedRequest`, including the rendered
-prompt, inference options, and processed images, and produces an asynchronous
-iterator of `InferenceChunk` values. The server's stream processor has no
-tokenizer, so the callback must produce `text` chunks: a `tokens` chunk fails
-the response, and usage does not count `reasoning_tokens`.
-`inference_options.max_tokens` is `None` when the request sets none; a backend
-that encodes the prompt resolves the value to send with
-`conversation_request.resolve_max_tokens(prompt_tokens, context_limit)`, where
-`prompt_tokens` adds `image_token_adjustment` to the encoded token count.
-
-Use `create_app(options=...)` to change the Rust conversion options, starting
-from `conversion_options()` in [main.py](main.py). `conversion_options()` drops
-Responses `web_search` declarations and rejects Messages `web_search`
-declarations; `with_responses_web_search(WebSearchBehavior.Reject)` and
-`with_messages_web_search(WebSearchBehavior.Drop)` reverse that behavior.
-Conversion resolves the model version from the request's
-model name through the options' `model_versions_by_name`, and rejects a request
-whose model is not listed. `conversion_options()` accepts the library default
-names `DeepSeek-V4-Pro` and `DeepSeek-V4.1-Flash` and the DeepSeek API names
-`deepseek-v4-pro` and `deepseek-flash`. The model version selects the prompt
-encoding: `ModelVersion.DeepseekV41Flash` renders prompts with
-`DeepseekV41Encoding`, and `ModelVersion.DeepseekV4Pro` renders them with
-`DeepseekV4Encoding`.
-
-## Deployment scope
-
-This example has no authentication and uses an image fetcher that does not
-filter private network addresses. Keep it on loopback for local use; see the
-[deployment considerations](../docs/development.md#example-servers) before
-exposing it to other users. The Rust example uses the same default port.
+等待模型进程退出并归还显存。服务的访问控制与图片获取配置见
+[部署说明](../docs/development.md#example-servers)。

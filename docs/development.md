@@ -57,9 +57,10 @@ Adjust the paths if the checkout directory has a different name.
 deepseek-recipe = { path = "../deepseek-recipe/deepseek-recipe" }
 deepseek-recipe-encoding = { path = "../deepseek-recipe/deepseek-recipe-encoding" }
 serde_json = "1"
+tokenizers = "0.23"
 ```
 
-Save the Rust example in the [README](../README.md#rust) as
+Save the Rust example in the [tokenizer guide](tokenizer.md#rust) as
 `../recipe-example/src/main.rs`. Run it from the repository root to use the
 pinned toolchain:
 
