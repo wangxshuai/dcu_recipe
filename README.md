@@ -2,6 +2,8 @@
 
 本仓库与 [DeepInfer HCU](https://github.com/wangxshuai/deepseekv41_hcu) 配套使用：recipe 负责请求协议转换、V4.1 提示词编码与图像预处理，DeepInfer 引擎负责模型推理，生成结果再由 recipe 解析为 API 响应。
 
+p8c0 / p8c1 两节点八卡 CP8 环境使用 [Recipe 私有通道部署](integration/supernode2/README.md)，Recipe 是唯一在线入口。
+
 BW1000 两节点 W4A8 开发环境使用 [recipe 统一服务入口](docs/bw1000-serving.zh.md)；下文的 FP8 容器步骤对应原验证环境。
 
 ## 环境和目录
