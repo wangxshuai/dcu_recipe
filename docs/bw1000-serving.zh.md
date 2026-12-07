@@ -52,14 +52,25 @@ export RECIPE_HOST=0.0.0.0 RECIPE_PORT=18177
 bash integration/start_frontend.sh
 ```
 
-用户统一访问 `http://173.1.16.2:18177`，不使用后端内部端口。
+工作节点可访问 `http://173.1.16.2:18177`，不使用后端内部端口。
 `RECIPE_HOST` 默认仍为127.0.0.1；此环境显式设置0.0.0.0供登录节点访问。
 
 ## 请求
 
+登录节点不能直接路由到容器 IP。当前已通过 f14r3n18 建立本地转发，
+在登录节点使用 `http://127.0.0.1:18177`。转发失效后，可在登录节点重新建立：
+
 ```bash
-curl -sS http://173.1.16.2:18177/health
-curl -sS http://173.1.16.2:18177/v1/chat/completions \
+ssh -fNT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -L 127.0.0.1:18177:173.1.16.2:18177 f14r3n18
+```
+
+端口已有可用转发时直接复用；不要重复启动。以下请求在登录节点运行，
+`--noproxy` 避免环境中的外网代理拦截本地地址：
+
+```bash
+curl --noproxy '*' -sS http://127.0.0.1:18177/health
+curl --noproxy '*' -sS http://127.0.0.1:18177/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"中国的首都是哪里？"}],"max_tokens":32,"temperature":0}'
 ```
@@ -83,3 +94,19 @@ curl -sS -X POST http://127.0.0.1:18180/shutdown
 ```
 
 等待两节点模型进程退出、显存归还后再重新启动。启动器为后续启动创建独立运行目录，保留旧日志。
+
+## 2026-12-07 实际验证
+
+Rust 1.97.1、OpenCV 4.12.0 和 recipe 0.2.0 wheel 已在本环境编译、安装并导入。
+前端22项单元测试、后端18项测试及34个边界子项、原有26项模型启动校验通过。
+
+最终一轮完成17次真实生成和3项错误检查：三种协议的 JSON/SSE、多轮、
+指定普通工具调用及工具结果回传、胡萝卜/排骨图片、约2万字上下文中的三个编号提取、
+2048输出预算请求、模型别名、英文回答及错误后的恢复均通过；所有16个 DP rank 均处理过请求。
+图片使用相同问题，分别识别为“胡萝卜”和“排骨”。2048预算测试验证预算被接受，
+该次短答案实际提前结束，不代表实测生成了2048个 token。
+
+当前普通工具使用提示词和输出解析器，不宣称严格 schema 约束解码；
+`strict=true` 工具、JSON/正则约束及协议 logprobs 会被明确拒绝。
+SSE 为完整生成后的缓冲传输，未验证并发吞吐或逐 token 引擎流式。
+完整响应和状态保留在开发根目录 `recipe_service_20261207`，前后端服务保持运行。
