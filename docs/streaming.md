@@ -112,5 +112,5 @@ for chunk in chunks:
 processor.close()
 ```
 
-See the [project README](../README.zh.md) for supported scope and the
+See the [project README](../README.md) for supported scope and the
 [Rust API documentation](https://docs.rs/deepseek-recipe) for API contracts.

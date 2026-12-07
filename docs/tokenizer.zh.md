@@ -162,4 +162,4 @@ for chunk in chunks:
 processor.close()
 ```
 
-支持范围见[项目 README](../README.zh.md)，完整 chunk 序列见[流式响应](streaming.zh.md)。
+支持范围见[项目 README](../README.md)，完整 chunk 序列见[流式响应](streaming.zh.md)。
