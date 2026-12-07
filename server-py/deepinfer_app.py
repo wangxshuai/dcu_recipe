@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import os
+import math
+import json
 from pathlib import Path
 
 import httpx
@@ -13,6 +15,9 @@ from main import PreparedRequest, RequestError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_URL = os.environ.get("DEEPINFER_RECIPE_BACKEND", "http://127.0.0.1:18180").rstrip("/")
+BACKEND_TIMEOUT = float(os.environ.get("DEEPINFER_RECIPE_TIMEOUT", "21600"))
+if not math.isfinite(BACKEND_TIMEOUT) or BACKEND_TIMEOUT <= 0:
+    raise ValueError("DEEPINFER_RECIPE_TIMEOUT must be a positive finite number")
 TOKENIZER_PATH = Path(os.environ.get("DEEPINFER_RECIPE_TOKENIZER", str(ROOT / "static/tokenizers/v41/tokenizer.json")))
 TOKENIZER = Tokenizer.from_file(str(TOKENIZER_PATH))
 ENCODING = DeepseekV41Encoding().with_tokenizer(TOKENIZER)
@@ -25,8 +30,15 @@ def encode_request(request: PreparedRequest, health: dict):
         raise RequestError("This engine hosts DeepSeek V4.1 only")
     if options.logprobs or options.top_logprobs is not None:
         raise RequestError("This adapter does not expose protocol logprobs")
-    if options.output_constraint is not None:
-        raise RequestError("Constrained decoding is not enabled in this adapter")
+    constraint = options.output_constraint
+    if constraint is not None:
+        # Non-strict tool requests use Recipe's prompt and output parser. Never
+        # silently promise a grammar/schema guarantee that the engine did not run.
+        if constraint.kind not in ("tool_call", "tool_call_required"):
+            raise RequestError("Constrained decoding is not enabled in this adapter")
+        tools = json.loads(constraint.schema)
+        if any(tool["function"].get("strict") is True for tool in tools):
+            raise RequestError("Strict tool schemas are not enabled in this adapter")
     ids = ENCODING.encode(request.conversation_request.conversation)
     if not ids or ids[0] != 0 or ids.count(0) != 1:
         raise RequestError("Recipe encoding must have exactly one leading BOS", 500)
@@ -47,7 +59,7 @@ async def deepinfer_inference(request: PreparedRequest):
     # Full generation is serial. SSE transports the returned real text; it does
     # not claim incremental model-token streaming or concurrent engine scheduling.
     async with LOCK:
-        async with httpx.AsyncClient(timeout=600, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT, trust_env=False) as client:
             try:
                 health_response = await client.get(BACKEND_URL + "/health")
                 health_response.raise_for_status()

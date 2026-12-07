@@ -27,6 +27,7 @@ python -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
 |---|---|---|
 | `DEEPINFER_RECIPE_BACKEND` | `http://127.0.0.1:18180` | 兼容 DeepInfer 引擎地址，末尾 `/` 会被移除 |
 | `DEEPINFER_RECIPE_TOKENIZER` | 仓库内 `static/tokenizers/v41/tokenizer.json` | V4.1 tokenizer 文件，可用绝对路径覆盖 |
+| `DEEPINFER_RECIPE_TIMEOUT` | `21600` 秒 | 一次完整后端生成的等待时间，必须是正有限数 |
 
 ## 启动真实推理前端
 
@@ -79,7 +80,8 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 - 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
 - 生成过程由进程内锁串行执行。单个前端进程应使用一个 uvicorn worker；多个进程不共享此锁，不能据此宣称引擎支持并发调度。
 - `stream=false` 返回 JSON；`stream=true` 返回 SSE，但 SSE 在真实生成完成后发送，不是逐 token 引擎流式输出。curl 可加 `-N` 查看 SSE。
-- 协议 logprobs 和约束解码尚不支持，请求会被明确拒绝。recipe 解析工具标记，但不执行工具。
+- 普通工具的 auto、required 和指定函数选择通过 recipe 提示词与解析器处理；外部智能体负责执行工具并回传结果。
+- 协议 logprobs、JSON/正则约束解码和 `strict=true` 工具 schema 尚不支持，请求会被明确拒绝。
 - 适配器仅移除实际 EOS token 对应的句末结束标记，保留推理及工具标记供协议层解析。
 
 更多接口细节与原环境验证范围见[对接指南](../docs/deepinfer-integration.zh.md)。
