@@ -55,24 +55,80 @@ def encode_request(request: PreparedRequest, health: dict):
                 seed=options.seed if options.seed is not None else 0)
 
 
+async def check_backend_response(response):
+    if response.status_code == 200:
+        return
+    await response.aread()
+    try:
+        message = response.json().get("error", "DeepInfer request failed")
+    except ValueError:
+        message = "DeepInfer request failed"
+    status = 400 if response.status_code == 400 else 502
+    raise RequestError(message, status)
+
+
+async def stream_backend(client, body):
+    async with client.stream("POST", BACKEND_URL + "/infer_stream", json=body) as response:
+        await check_backend_response(response)
+        ready = False
+        pending_eos = False
+        token_count = 0
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError as error:
+                raise RequestError("Invalid DeepInfer stream event", 502) from error
+            if not isinstance(event, dict):
+                raise RequestError("Invalid DeepInfer stream event", 502)
+            kind = event.get("type")
+            if kind == "error":
+                raise RequestError(event.get("message", "DeepInfer generation failed"), 502)
+            if not ready and kind == "ready" and type(event.get("prompt_tokens")) is int and event["prompt_tokens"] > 0:
+                ready = True
+                yield InferenceChunk.ready(prompt_usage=PromptUsage(prompt_tokens=event["prompt_tokens"]),
+                                           system_fingerprint="deepinfer-hcu-recipe")
+            elif ready and kind == "token" and type(event.get("id")) is int and event["id"] >= 0:
+                token_id = event["id"]
+                token_count += 1
+                if pending_eos:
+                    yield InferenceChunk.tokens([1])
+                pending_eos = token_id == 1
+                if not pending_eos:
+                    yield InferenceChunk.tokens([token_id])
+            elif (ready and kind == "finish" and token_count > 0
+                  and event.get("generated_tokens") == token_count and event.get("finish_reason") in ("stop", "length")):
+                stopped = event["finish_reason"] == "stop"
+                if pending_eos:
+                    yield InferenceChunk.text("", token_count=1) if stopped else InferenceChunk.tokens([1])
+                yield InferenceChunk.finish(InferenceFinishReason.Stop if stopped else InferenceFinishReason.Length)
+                return
+            else:
+                raise RequestError("Invalid DeepInfer stream event", 502)
+        raise RequestError("DeepInfer stream closed before completion", 502)
+
+
 async def deepinfer_inference(request: PreparedRequest):
-    # Full generation is serial. SSE transports the returned real text; it does
-    # not claim incremental model-token streaming or concurrent engine scheduling.
     async with LOCK:
         async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT, trust_env=False) as client:
             try:
                 health_response = await client.get(BACKEND_URL + "/health")
                 health_response.raise_for_status()
-                body = encode_request(request, health_response.json())
+                health = health_response.json()
+                body = encode_request(request, health)
+                if request.stream and health.get("token_streaming") is True:
+                    chunks = stream_backend(client, body)
+                    try:
+                        async for chunk in chunks:
+                            yield chunk
+                    finally:
+                        await chunks.aclose()
+                    return
                 response = await client.post(BACKEND_URL + "/infer", json=body)
+                await check_backend_response(response)
             except httpx.HTTPError as error:
                 raise RequestError("DeepInfer backend is unavailable", 503) from error
-            if response.status_code != 200:
-                try:
-                    message = response.json().get("error", "DeepInfer request failed")
-                except ValueError:
-                    message = "DeepInfer request failed"
-                raise RequestError(str(message), 400 if response.status_code == 400 else 502)
             result = response.json()
     if not result.get("token_ids") or not result.get("finite_logprobs"):
         raise RequestError("DeepInfer returned empty or non-finite generation", 502)
@@ -106,8 +162,9 @@ async def health():
             response.raise_for_status()
         except httpx.HTTPError as error:
             raise RequestError("DeepInfer backend is unavailable", 503) from error
-    return {"frontend": "dcu_recipe", "mock": False, "backend": response.json(),
-            "engine_mode": "serial", "streaming": "buffered SSE after real generation"}
+    backend = response.json()
+    mode = "incremental token SSE" if backend.get("token_streaming") is True else "buffered SSE after real generation"
+    return {"frontend": "dcu_recipe", "mock": False, "backend": backend, "engine_mode": "serial", "streaming": mode}
 
 PROFILE_DIR = os.environ.get("DEEPINFER_PREFILL_CAPTURE_DIR")
 if PROFILE_DIR:
