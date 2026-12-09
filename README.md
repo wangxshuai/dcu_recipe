@@ -43,6 +43,8 @@ python -m pip install -r server-py/requirements.txt
 
 全新环境先按 [原生依赖与开发环境](docs/development.md)、[Python wheel 编译](docs/build-python-wheel.md) 安装固定工具链、OpenCV 和虚拟环境，再安装 `server-py/requirements.txt`。`.build-deps`、`.venv` 和编译产物不随 Git 仓库分发；启动脚本默认匹配当前容器路径，其他环境需调整路径。DeepInfer 的 GPU 扩展及模型运行环境也应先准备好。
 
+Prefill 时间线采样见 [采样说明](server-py/README.md#prefill-采样)。
+
 ## 启动 DeepInfer 引擎
 
 先确认八张卡空闲，每卡至少 110 GiB 可用显存。以下卡号只是示例：

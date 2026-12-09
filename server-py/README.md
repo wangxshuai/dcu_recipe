@@ -86,6 +86,20 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 
 更多接口细节与原环境验证范围见[对接指南](../docs/deepinfer-integration.zh.md)。
 
+
+## Prefill 采样
+
+前端和 DeepInfer worker 设置相同的 `DEEPINFER_PREFILL_CAPTURE_DIR`。后端需安装匹配的采样 hook、将请求路由到首个 CP 组，并按 `armed.json` 写出各 rank 的 `rank-N.json` 和 `rank-N.clock.json`。采样时用单个 uvicorn worker 监听 `127.0.0.1`，保持服务空闲并串行发送一条请求。
+
+```bash
+curl -fsS -X POST http://127.0.0.1:18177/start_profile \
+  -H 'Content-Type: application/json' -d '{"tokens":130000}'
+# 发送一条编码后恰好为 130000 token 的推理请求，等待结束
+curl -fsS -X POST http://127.0.0.1:18177/stop_profile
+```
+
+`tokens` 是引擎实际接收的输入 token 数。采样输出位于 `$DEEPINFER_PREFILL_CAPTURE_DIR/captures/<id>/`。省略环境变量时，采样控制接口关闭。
+
 ## 关闭
 
 前端终端按 Ctrl+C。需要关闭配套引擎时，对实际后端地址调用：

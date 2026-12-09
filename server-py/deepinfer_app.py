@@ -108,3 +108,9 @@ async def health():
             raise RequestError("DeepInfer backend is unavailable", 503) from error
     return {"frontend": "dcu_recipe", "mock": False, "backend": response.json(),
             "engine_mode": "serial", "streaming": "buffered SSE after real generation"}
+
+PROFILE_DIR = os.environ.get("DEEPINFER_PREFILL_CAPTURE_DIR")
+if PROFILE_DIR:
+    from profile_recipe_app import register_profile_routes
+
+    register_profile_routes(app, Path(PROFILE_DIR).resolve(), LOCK, health)
