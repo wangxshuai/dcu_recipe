@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+import json
 from time import time
 from uuid import uuid4
 
@@ -199,6 +200,14 @@ async def response_body(
                 yield sse_frame(None, done)
         else:
             yield response.to_json()
+    except RequestError as error:
+        if not request.stream:
+            raise
+        payload = request_error_payload(error)
+        if request.protocol == "chat_completions":
+            yield sse_frame(None, json.dumps(payload))
+        else:
+            yield sse_frame("error", json.dumps({"type": "error", **payload}))
     finally:
         try:
             close = getattr(inference, "aclose", None)
@@ -213,6 +222,11 @@ def sse_frame(event: str | None, data: str) -> str:
     """Format one protocol chunk or completion marker for HTTP streaming."""
     prefix = f"event: {event}\n" if event is not None else ""
     return f"{prefix}data: {data}\n\n"
+
+
+def request_error_payload(error: RequestError) -> dict:
+    error_type = "internal_error" if error.status_code >= 500 else "invalid_request_error"
+    return {"error": {"message": str(error), "type": error_type, "param": None, "code": error_type}}
 
 
 def create_app(
@@ -242,13 +256,7 @@ def create_app(
 
     @app.exception_handler(RequestError)
     async def request_error_handler(_request: Request, exc: RequestError) -> Response:
-        error_type = "internal_error" if exc.status_code >= 500 else "invalid_request_error"
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"error": {
-                "message": str(exc), "type": error_type, "param": None, "code": error_type,
-            }},
-        )
+        return JSONResponse(status_code=exc.status_code, content=request_error_payload(exc))
 
     def api_handler(protocol: str) -> Callable[[Request], Awaitable[Response]]:
         async def handler(request: Request) -> Response:

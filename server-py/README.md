@@ -79,7 +79,7 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 - 前端用 `DeepseekV41Encoding` 编码 prompt，要求恰有一个前导 BOS，再把 token IDs 交给引擎。
 - 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
 - 生成过程由进程内锁串行执行。单个前端进程应使用一个 uvicorn worker；多个进程不共享此锁，不能据此宣称引擎支持并发调度。
-- `stream=false` 返回 JSON；`stream=true` 返回 SSE，但 SSE 在真实生成完成后发送，不是逐 token 引擎流式输出。curl 可加 `-N` 查看 SSE。
+- `stream=false` 通过 `/infer` 返回 JSON。后端健康信息包含 `token_streaming: true` 时，`stream=true` 通过 `/infer_stream` 接收增量 token，再编码为客户端 SSE。旧版后端沿用缓冲 SSE。可用 `curl -N` 查看输出。
 - 普通工具的 auto、required 和指定函数选择通过 recipe 提示词与解析器处理；外部智能体负责执行工具并回传结果。
 - 协议 logprobs、JSON/正则约束解码和 `strict=true` 工具 schema 尚不支持，请求会被明确拒绝。
 - 后端只返回 token IDs；适配器按 token ID 处理实际结束 EOS 并计入用量，其余 token 由 recipe 的 Rust StreamProcessor 解码和解析，不依赖后端 raw_text。
