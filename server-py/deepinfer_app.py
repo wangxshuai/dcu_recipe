@@ -67,8 +67,13 @@ async def check_backend_response(response):
     raise RequestError(message, status)
 
 
-async def stream_backend(client, body):
-    async with client.stream("POST", BACKEND_URL + "/infer_stream", json=body) as response:
+def stream_backend(client, body):
+    return read_backend_stream(client.stream("POST", BACKEND_URL + "/infer_stream", json=body))
+
+
+async def read_backend_stream(stream, *, observe=None):
+    """Validate the private DeepInfer SSE protocol for either request encoding."""
+    async with stream as response:
         await check_backend_response(response)
         ready = False
         pending_eos = False
@@ -87,11 +92,15 @@ async def stream_backend(client, body):
                 raise RequestError(event.get("message", "DeepInfer generation failed"), 502)
             if not ready and kind == "ready" and type(event.get("prompt_tokens")) is int and event["prompt_tokens"] > 0:
                 ready = True
+                if observe is not None:
+                    observe(event)
                 yield InferenceChunk.ready(prompt_usage=PromptUsage(prompt_tokens=event["prompt_tokens"]),
                                            system_fingerprint="deepinfer-hcu-recipe")
             elif ready and kind == "token" and type(event.get("id")) is int and event["id"] >= 0:
                 token_id = event["id"]
                 token_count += 1
+                if observe is not None:
+                    observe(event)
                 if pending_eos:
                     yield InferenceChunk.tokens([1])
                 pending_eos = token_id == 1
@@ -99,6 +108,8 @@ async def stream_backend(client, body):
                     yield InferenceChunk.tokens([token_id])
             elif (ready and kind == "finish" and token_count > 0
                   and event.get("generated_tokens") == token_count and event.get("finish_reason") in ("stop", "length")):
+                if observe is not None:
+                    observe(event)
                 stopped = event["finish_reason"] == "stop"
                 if pending_eos:
                     yield InferenceChunk.text("", token_count=1) if stopped else InferenceChunk.tokens([1])

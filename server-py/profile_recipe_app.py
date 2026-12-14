@@ -77,8 +77,8 @@ def register_profile_routes(app: FastAPI, root: Path, lock, health) -> None:
             output = root / "captures" / plan["id"]
             ready = [
                 rank for rank in plan["ranks"]
-                if (output / f"rank-{rank}.json").is_file()
-                and (output / f"rank-{rank}.clock.json").is_file()
+                if (output / f"rank-{rank}.clock.json").is_file()
+                and any((output / f"rank-{rank}.{ext}").is_file() for ext in ("json", "json.gz"))
             ]
             result = {"id": plan["id"], "ready_ranks": ready, "complete": ready == plan["ranks"]}
             (output / "profile_stop.json").write_text(json.dumps(result) + "\n", encoding="utf-8")

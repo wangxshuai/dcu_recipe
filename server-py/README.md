@@ -89,7 +89,7 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 
 ## Prefill 采样
 
-前端和 DeepInfer worker 设置相同的 `DEEPINFER_PREFILL_CAPTURE_DIR`。后端需安装匹配的采样 hook、将请求路由到首个 CP 组，并按 `armed.json` 写出各 rank 的 `rank-N.json` 和 `rank-N.clock.json`。采样时用单个 uvicorn worker 监听 `127.0.0.1`，保持服务空闲并串行发送一条请求。
+前端和 DeepInfer worker 设置相同的 `DEEPINFER_PREFILL_CAPTURE_DIR`。后端需安装匹配的采样 hook、将请求路由到首个 CP 组，并按 `armed.json` 写出各 rank 的 `rank-N.json` 或 `rank-N.json.gz`，并写出 `rank-N.clock.json`。采样时用单个 uvicorn worker 监听 `127.0.0.1`，保持服务空闲并串行发送一条请求。
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:18177/start_profile \
@@ -99,6 +99,32 @@ curl -fsS -X POST http://127.0.0.1:18177/stop_profile
 ```
 
 `tokens` 是引擎实际接收的输入 token 数。采样输出位于 `$DEEPINFER_PREFILL_CAPTURE_DIR/captures/<id>/`。省略环境变量时，采样控制接口关闭。
+
+## 130K / 260K 原文复测
+
+此入口仅用于两条归档原文。普通 `deepinfer_app:app` 不注册复测接口。DeepInfer 需在本机以 `--host 127.0.0.1 --enable-raw-benchmark` 启动，并支持二进制 `/infer_raw_stream_benchmark`。
+
+在仓库根目录执行，`MODEL_DIR` 指向模型权重目录。输入用模型 tokenizer，输出用 Recipe 的 V4.1 tokenizer。
+
+```bash
+export DEEPINFER_RECIPE_BACKEND=http://127.0.0.1:18180
+export DEEPINFER_RAW_TOKENIZER="$MODEL_DIR/tokenizer.json"
+export RAW_BENCHMARK_DIR="$(mktemp -d)"
+python -m uvicorn recipe_raw_benchmark_app:app --app-dir server-py \
+  --host 127.0.0.1 --port 18189 --workers 1 --no-proxy-headers
+```
+
+在另一终端设置 `REQUEST` 为原始请求 JSON 的路径，保留原文，每次使用新的 UUID。
+
+```bash
+curl -fsS http://127.0.0.1:18189/raw_benchmark_health
+id=$(python -c 'import uuid; print(uuid.uuid4())')
+jq --arg id "$id" '.model="deepseek-flash" | .cache_salt=$id' "$REQUEST" |
+  curl -fsSN http://127.0.0.1:18189/v1/raw/completions \
+    -H 'Content-Type: application/json' -H "X-Request-ID: $id" --data-binary @-
+```
+
+原文直接分词，不加聊天模板。前端核对原文和 token ID 哈希，串行发送小端 uint32，固定生成 16 token。成功记录写入 `$RAW_BENCHMARK_DIR/recipe_responses.jsonl`。客户端 TTFT 以首个非空文本 SSE 为准。请单独核对引擎完整 Prefill 记录，UUID 仅用于请求去重。
 
 ## 关闭
 
