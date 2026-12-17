@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 import json
 from time import time
+from typing import Protocol
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -66,6 +67,13 @@ PROMPT_ENCODINGS = {
 }
 
 
+class OutputGuard(Protocol):
+    """Optional checks on a protocol reply before sending constrained data."""
+
+    def hold(self, delta: dict) -> bool: ...
+    def validate(self, reply: dict) -> None: ...
+
+
 @dataclass(frozen=True)
 class PreparedRequest:
     """The example server's rendered input and protocol response settings."""
@@ -76,6 +84,8 @@ class PreparedRequest:
     images: list[ImageInfo]
     image_token_adjustment: int
     model: str
+    sampling_overrides: dict[str, float | int] | None = None
+    output_guard: OutputGuard | None = None
 
     @property
     def stream(self) -> bool:
@@ -176,7 +186,9 @@ async def response_body(
     model = request.model or "deepseek-flash"
     generator = request_type.chunk_generator(request.conversation_request, response_id, model)
     processor = StreamProcessor(generator, request.conversation_request.parsing_options, tokenizer=output_tokenizer)
-    response = None if request.stream else response_type(response_id, model, int(time()), 0, 0)
+    guard = request.output_guard
+    response = None if request.stream and guard is None else response_type(response_id, model, int(time()), 0, 0)
+    pending = []
     inference = None
     try:
         inference = aiter(infer(request))
@@ -189,17 +201,27 @@ async def response_body(
                 chunks = processor.push(chunk)
             for output in chunks:
                 if request.stream:
-                    yield sse_frame(response_type.sse_event_name(output), output.to_json())
-                else:
+                    text = output.to_json()
+                    frame = sse_frame(response_type.sse_event_name(output), text)
+                    if guard is not None and (pending or guard.hold(json.loads(text))):
+                        pending.append(frame)
+                    else:
+                        yield frame
+                if response is not None:
                     response.accumulate(output)
             if processor.finished:
                 break
+        payload = response.to_json() if response is not None else None
+        if guard is not None:
+            guard.validate(json.loads(payload))
         if request.stream:
+            for frame in pending:
+                yield frame
             done = response_type.sse_done_data()
             if done is not None:
                 yield sse_frame(None, done)
         else:
-            yield response.to_json()
+            yield payload
     except RequestError as error:
         if not request.stream:
             raise
@@ -232,6 +254,7 @@ def request_error_payload(error: RequestError) -> dict:
 def create_app(
     infer: Inference = mock_inference, *, options: ConversionOptions | None = None,
     output_tokenizer: Tokenizer | None = None,
+    prepare: Callable[..., PreparedRequest] = prepare_request,
 ) -> FastAPI:
     """Create a server using an asynchronous inference iterator.
 
@@ -261,7 +284,7 @@ def create_app(
     def api_handler(protocol: str) -> Callable[[Request], Awaitable[Response]]:
         async def handler(request: Request) -> Response:
             body = await request.body()
-            prepared = await run_in_threadpool(prepare_request, protocol, body, options=options)
+            prepared = await run_in_threadpool(prepare, protocol, body, options=options)
             output = response_body(prepared, infer, output_tokenizer)
             if prepared.stream:
                 return InferenceStreamingResponse(output, media_type="text/event-stream")
