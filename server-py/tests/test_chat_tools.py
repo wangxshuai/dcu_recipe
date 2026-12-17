@@ -269,3 +269,28 @@ def test_validate_json_before_delivery(chat, stream, kind):
         assert '"error"' in invalid.text and "[DONE]" not in invalid.text
     else:
         assert invalid.status_code == 502
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("with_tools", [False, True])
+@pytest.mark.parametrize("strict", [False, True])
+def test_json_schema_uses_recipe_object_defaults(chat, stream, with_tools, strict):
+    body = plain_chat(response_format={"type": "json_schema", "json_schema": {
+        "name": "result", "strict": strict,
+        "schema": {"type": "object", "properties": {"x": {"type": "integer"}}},
+    }})
+    body["stream"] = stream
+    if with_tools:
+        body["tools"] = chat_body(stream)["tools"]
+    valid, _ = chat(body, '{"x":1}')
+    assert json.loads(completion(valid, stream, "stop")["content"]) == {"x": 1}
+    for text in ('{}', '{"x":1,"extra":2}'):
+        response, _ = chat(body, text)
+        if not strict:
+            assert json.loads(completion(response, stream, "stop")["content"]) == json.loads(text)
+        elif stream:
+            frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            assert frames[-1]["error"]["message"]
+            assert not any(c["delta"].get("content") for f in frames for c in f.get("choices", []))
+        else:
+            assert response.status_code == 502

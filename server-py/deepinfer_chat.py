@@ -7,8 +7,9 @@ from dataclasses import dataclass, replace
 import json
 
 import orjson
+from deepseek_recipe import ChatCompletionRequest
 
-from main import RequestError, prepare_request
+from main import RequestError, conversion_options, prepare_request
 
 
 def _object(value, name):
@@ -176,6 +177,18 @@ def prepare_deepinfer(protocol, body, *, options=None):
     kind = fmt.get("type") if fmt.get("type") in ("json_object", "json_schema") else None
     guard = None
     if tools or kind:
-        schema = _validator(fmt["json_schema"]["schema"]) if kind == "json_schema" else None
+        schema = None
+        if kind == "json_schema":
+            # Rust normalizes strict object schemas recursively. Active tools take
+            # the constraint slot, so resolve the text alternative without tools
+            # only when normalization is needed. Never render or fetch images twice.
+            if tools and fmt["json_schema"].get("strict"):
+                text_request = ChatCompletionRequest(orjson.dumps(dict(data, tool_choice="none")))
+                converted = text_request.convert(options if options is not None else conversion_options())
+                constraint = converted.inference_options.output_constraint
+            if constraint is not None and constraint.kind == "json" and constraint.schema is not None:
+                schema = _validator(json.loads(constraint.schema))
+            else:
+                schema = _validator(fmt["json_schema"]["schema"])
         guard = ChatOutput(tools, required, data.get("parallel_tool_calls") is not False, kind, schema)
     return replace(prepared, sampling_overrides=sampling, output_guard=guard)
