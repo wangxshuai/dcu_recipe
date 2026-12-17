@@ -45,6 +45,7 @@ source .venv/bin/activate
 export DEEPINFER_RECIPE_BACKEND=http://127.0.0.1:18180
 export DEEPINFER_RECIPE_TOKENIZER="$PWD/static/tokenizers/v41/tokenizer.json"
 python -m uvicorn deepinfer_app:app --app-dir server-py \
+  --log-config server-py/uvicorn_logging.json \
   --host 127.0.0.1 --port 18177
 ```
 
@@ -53,6 +54,9 @@ python -m uvicorn deepinfer_app:app --app-dir server-py \
 也可使用 `bash integration/start_frontend.sh`：脚本默认端口为18177，
 可用 `RECIPE_PORT` 覆盖，并通过 `integration/env.sh` 配置虚拟环境和原生库路径；
 使用前应确认这些路径适合当前容器。
+
+上述命令和启动脚本均为启动、错误和访问日志添加服务器本地时间，精确到毫秒。
+流式请求的访问日志在发送响应头时记录，首字延迟需以客户端收到第一段非空生成文本为准。
 
 ## 健康检查和请求
 
