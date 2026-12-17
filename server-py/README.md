@@ -78,14 +78,35 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
 图片通过 Chat Completions 的 `image_url` 提供；前端解析后将图像字节以 base64 发送给引擎。
 完整图像请求见[对接指南](../docs/deepinfer-integration.zh.md#请求)。
 
+## Chat 思考、采样和工具调用
+
+```bash
+curl -N http://127.0.0.1:18177/v1/chat/completions \
+  -H 'Content-Type: application/json' -d '{
+    "model":"deepseek-flash",
+    "messages":[{"role":"user","content":"北京现在多少度？请调用天气工具。"}],
+    "chat_template_kwargs":{"enable_thinking":true},
+    "reasoning_effort":"low","temperature":0.7,"top_p":0.9,"top_k":32,
+    "max_completion_tokens":512,"stream":true,
+    "tools":[{"type":"function","function":{"name":"weather","parameters":{
+      "type":"object","properties":{"city":{"type":"string"}},"required":["city"]
+    }}}],
+    "tool_choice":"auto"
+  }'
+```
+
+- 思考默认关闭。可传 `thinking: {"type":"enabled"}`、`enable_thinking: true` 或示例中的模板参数，关闭时用 `disabled` 或 `false`。显式开关优先于 `reasoning_effort`，后者也接受 `reasoning.effort`。同一开关传入矛盾值返回 400。OpenAI Python SDK 可用 `extra_body` 传扩展字段。
+- 显式指定的 `temperature`、`top_p`、`top_k`、`seed` 和 `max_tokens`（别名 `max_completion_tokens`）传给引擎。`top_k` 可取 1–4096 或 `-1`（沿用引擎候选集），需要后端声明支持。温度为 0 时贪心生成。输出上限包含思考和工具参数。
+- 启用思考时用 `tool_choice: "auto"`。关闭思考后还可用 `required` 或指定函数。`none` 禁用工具。客户端按 `index` 拼接 SSE 中的 `delta.tool_calls`，等到 `finish_reason: "tool_calls"` 后校验并执行。下一轮原样追加 assistant 消息（保留 `reasoning_content` 和 `tool_calls`），再为每次调用追加 `{"role":"tool","tool_call_id":"对应的调用 ID","content":"工具结果"}`。服务不会执行函数。
+- `strict: true` 校验工具参数，`parallel_tool_calls: false` 限制每轮至多一次调用。`response_format` 可用 `json_object`（提示词需包含 JSON）或 `json_schema`。这些检查在生成后进行，未启用逐 token 约束解码。SSE 暂存需要校验的部分，校验失败返回错误事件，非流式返回 502。
+
 ## 执行方式和限制
 
 - 前端用 `DeepseekV41Encoding` 编码 prompt，要求恰有一个前导 BOS，再把 token IDs 交给引擎。
 - 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
 - 生成过程由进程内锁串行执行。单个前端进程应使用一个 uvicorn worker；多个进程不共享此锁，不能据此宣称引擎支持并发调度。
 - `stream=false` 通过 `/infer` 返回 JSON。后端健康信息包含 `token_streaming: true` 时，`stream=true` 通过 `/infer_stream` 接收增量 token，再编码为客户端 SSE。旧版后端沿用缓冲 SSE。可用 `curl -N` 查看输出。
-- 普通工具的 auto、required 和指定函数选择通过 recipe 提示词与解析器处理；外部智能体负责执行工具并回传结果。
-- 协议 logprobs、JSON/正则约束解码和 `strict=true` 工具 schema 尚不支持，请求会被明确拒绝。
+- 当前不支持协议 logprobs、正则约束、思考 token 预算和非默认的重复、频率或存在惩罚。
 - 后端只返回 token IDs；适配器按 token ID 处理实际结束 EOS 并计入用量，其余 token 由 recipe 的 Rust StreamProcessor 解码和解析，不依赖后端 raw_text。
 
 更多接口细节与原环境验证范围见[对接指南](../docs/deepinfer-integration.zh.md)。

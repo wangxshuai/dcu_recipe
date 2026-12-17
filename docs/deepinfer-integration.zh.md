@@ -66,11 +66,11 @@ print(urllib.request.urlopen(request, timeout=600).read().decode())
 PY
 ```
 
-当前是单节点 EP8/DP8/CP1 的串行适配，每 rank 执行同一请求；SSE 在模型完整生成后传输解析结果，不是逐 token 引擎流式或在线并发吞吐服务。默认上下文512、输出上限128，可以通过引擎启动参数调整（上下文256–4096）。未指定输出上限时，按实际剩余上下文及引擎上限限制；显式超过上限会报错。约束解码及协议 logprobs 暂不提供，明确拒绝。Rust 负责协议层 stop/工具标记解析，不执行工具。
+本页示例为单节点 EP8/DP8/CP1 串行服务，默认上下文 512、输出上限 128，可通过启动参数调整。未指定输出上限时按剩余上下文和引擎上限限制。后端声明 `token_streaming: true` 时使用增量 SSE，旧版后端等待整次生成完成。见 [Chat 思考、采样和工具调用](../server-py/README.md#chat-思考采样和工具调用)。
 
 通过 recipe 的 `DeepseekV41Encoding.encode(conversation)` 生成 token IDs，恰有一个 BOS；引擎不再添加聊天模板或 BOS。词表校验采用模型实际输入词表，包含合法新增控制 token。图像占位符映射到引擎配置的 ID，图像真实展开长度在引擎内再次估算并检查，超出上下文时拒绝，不能截断后继续。
 
-引擎返回 raw text，适配器只移除已被实际 EOS token 终止的句末结束标记，保留推理和工具标记供 recipe 的 StreamProcessor 解析；不能提前用 `skip_special_tokens=True` 删除全部控制标记。
+引擎返回 token IDs，适配器保留思考和工具标记供 Recipe 的 StreamProcessor 解析。不要提前用 `skip_special_tokens=True` 删除全部控制标记。
 
 ## 关闭
 

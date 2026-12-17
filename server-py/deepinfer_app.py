@@ -12,6 +12,7 @@ from deepseek_recipe import (
     ModelVersion, PromptUsage, Tokenizer,
 )
 from main import PreparedRequest, RequestError, create_app
+from deepinfer_chat import prepare_deepinfer
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_URL = os.environ.get("DEEPINFER_RECIPE_BACKEND", "http://127.0.0.1:18180").rstrip("/")
@@ -31,9 +32,8 @@ def encode_request(request: PreparedRequest, health: dict):
     if options.logprobs or options.top_logprobs is not None:
         raise RequestError("This adapter does not expose protocol logprobs")
     constraint = options.output_constraint
-    if constraint is not None:
-        # Non-strict tool requests use Recipe's prompt and output parser. Never
-        # silently promise a grammar/schema guarantee that the engine did not run.
+    if constraint is not None and request.output_guard is None:
+        # Protocols without a completed-output validator only support ordinary tools.
         if constraint.kind not in ("tool_call", "tool_call_required"):
             raise RequestError("Constrained decoding is not enabled in this adapter")
         tools = json.loads(constraint.schema)
@@ -49,10 +49,14 @@ def encode_request(request: PreparedRequest, health: dict):
     elif limit > health["max_tokens"]:
         raise RequestError(f"This engine supports at most {health['max_tokens']} output tokens")
     images = [dict(data=base64.b64encode(x.data).decode("ascii"), width=x.width, height=x.height) for x in request.images]
-    return dict(prompt_token_ids=ids, images=images, max_tokens=limit,
-                temperature=options.temperature if options.temperature is not None else 1.0,
-                top_p=options.top_p if options.top_p is not None else 1.0,
-                seed=options.seed if options.seed is not None else 0)
+    sampling = dict(temperature=options.temperature if options.temperature is not None else 1.0,
+                    top_p=options.top_p if options.top_p is not None else 1.0,
+                    seed=options.seed if options.seed is not None else 0)
+    sampling.update(request.sampling_overrides or {})
+    if "top_k" in sampling and "top_k" not in health.get("sampling_parameters", []):
+        if sampling.pop("top_k") != -1:
+            raise RequestError("The connected DeepInfer engine does not support top_k")
+    return dict(prompt_token_ids=ids, images=images, max_tokens=limit, **sampling)
 
 
 async def check_backend_response(response):
@@ -162,7 +166,7 @@ OPTIONS = (ConversionOptions().with_default_thinking_mode(False)
     .with_model_versions_by_name({"DeepSeek-V4.1-Flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-v41": ModelVersion.DeepseekV41Flash}))
-app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TOKENIZER)
+app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TOKENIZER, prepare=prepare_deepinfer)
 
 
 @app.get("/health")
