@@ -1,4 +1,4 @@
-"""Recipe protocol/prompt/image frontend with a real, serial DeepInfer backend."""
+"""Recipe protocol/prompt/image frontend for DeepInfer backends."""
 import asyncio
 import base64
 import os
@@ -13,17 +13,18 @@ from deepseek_recipe import (
     ModelVersion, PromptUsage, Tokenizer,
 )
 from main import PreparedRequest, RequestError, create_app
+from deepinfer_backends import BackendPool
 from deepinfer_chat import prepare_deepinfer
 
 ROOT = Path(__file__).resolve().parents[1]
-BACKEND_URL = os.environ.get("DEEPINFER_RECIPE_BACKEND", "http://127.0.0.1:18180").rstrip("/")
+POOL = BackendPool(os.environ)
+BACKEND_URL = POOL.urls[0]  # Also used by the isolated single-worker replay app.
 BACKEND_TIMEOUT = float(os.environ.get("DEEPINFER_RECIPE_TIMEOUT", "21600"))
 if not math.isfinite(BACKEND_TIMEOUT) or BACKEND_TIMEOUT <= 0:
     raise ValueError("DEEPINFER_RECIPE_TIMEOUT must be a positive finite number")
 TOKENIZER_PATH = Path(os.environ.get("DEEPINFER_RECIPE_TOKENIZER", str(ROOT / "static/tokenizers/v41/tokenizer.json")))
 TOKENIZER = Tokenizer.from_file(str(TOKENIZER_PATH))
 ENCODING = DeepseekV41Encoding().with_tokenizer(TOKENIZER)
-LOCK = asyncio.Lock()
 
 
 def encode_request(request: PreparedRequest, health: dict):
@@ -68,12 +69,8 @@ async def check_backend_response(response):
         message = response.json().get("error", "DeepInfer request failed")
     except ValueError:
         message = "DeepInfer request failed"
-    status = 400 if response.status_code == 400 else 502
+    status = response.status_code if response.status_code in (400, 429, 503, 504) else 502
     raise RequestError(message, status)
-
-
-def stream_backend(client, body):
-    return read_backend_stream(client.stream("POST", BACKEND_URL + "/infer_stream", json=body))
 
 
 async def read_backend_events(stream):
@@ -133,22 +130,18 @@ async def read_backend_stream(stream, *, observe=None):
 
 
 async def deepinfer_inference(request: PreparedRequest):
-    async with LOCK:
-        async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT, trust_env=False) as client:
+    async with POOL.acquire() as url:
+        async with POOL.client() as client:
             try:
-                health_response = await client.get(BACKEND_URL + "/health")
-                health_response.raise_for_status()
-                health = health_response.json()
+                health = await POOL.backend_health(client, url, timeout=BACKEND_TIMEOUT)
                 body = encode_request(request, health)
                 if request.stream and health.get("token_streaming") is True:
-                    chunks = stream_backend(client, body)
-                    try:
+                    stream = client.stream("POST", url + "/infer_stream", json=body, timeout=BACKEND_TIMEOUT)
+                    async with aclosing(read_backend_stream(stream)) as chunks:
                         async for chunk in chunks:
                             yield chunk
-                    finally:
-                        await chunks.aclose()
                     return
-                response = await client.post(BACKEND_URL + "/infer", json=body)
+                response = await client.post(url + "/infer", json=body, timeout=BACKEND_TIMEOUT)
                 await check_backend_response(response)
             except httpx.HTTPError as error:
                 raise RequestError("DeepInfer backend is unavailable", 503) from error
@@ -174,28 +167,43 @@ OPTIONS = (ConversionOptions().with_default_thinking_mode(False)
     .with_model_versions_by_name({"DeepSeek-V4.1-Flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-flash": ModelVersion.DeepseekV41Flash,
                                  "deepseek-v41": ModelVersion.DeepseekV41Flash}))
-app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TOKENIZER, prepare=prepare_deepinfer)
+app = create_app(infer=deepinfer_inference, options=OPTIONS, output_tokenizer=TOKENIZER,
+                 prepare=prepare_deepinfer, lifespan=POOL.lifespan)
 
 
 @app.get("/health")
 async def health():
-    async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+    return await _health(live=True)
+
+
+async def _health(*, live=False):
+    async with POOL.client() as client:
         try:
-            response = await client.get(BACKEND_URL + "/health")
-            response.raise_for_status()
+            backends = await asyncio.gather(*(POOL.backend_health(client, url, live=live) for url in POOL.urls))
         except httpx.HTTPError as error:
             raise RequestError("DeepInfer backend is unavailable", 503) from error
-    backend = response.json()
+    backend = backends[0]
+    # Token-ID requests are validated before admission, so all replicas must
+    # expose the same input and sampling contract as the first one.
+    keys = ("model", "max_model_len", "max_tokens", "recipe_capabilities",
+            "token_streaming", "input_formats", "sampling_parameters")
+    if any(item.get(k) != backend.get(k) for item in backends[1:] for k in keys):
+        raise RequestError("Incompatible DeepInfer backend capabilities", 503)
     mode = "incremental token SSE" if backend.get("token_streaming") is True else "buffered SSE after real generation"
-    return {"frontend": "dcu_recipe", "mock": False, "backend": backend, "engine_mode": "serial", "streaming": mode}
+    result = {"frontend": "dcu_recipe", "mock": False, "backend": backend, "streaming": mode,
+              "engine_mode": "serial" if POOL.capacity == 1 else "concurrent",
+              "backend_concurrency": POOL.concurrency, "backend_inflight": POOL.active.copy()}
+    if len(backends) > 1:
+        result["backends"] = backends
+    return result
 
 if os.environ.get("DEEPINFER_RECIPE_ENABLE_GENERATE") == "1":
     from deepinfer_generate import register_generate
 
-    register_generate(app, LOCK, health, read_backend_events, BACKEND_URL, BACKEND_TIMEOUT)
+    register_generate(app, POOL, _health, read_backend_events, BACKEND_TIMEOUT)
 
 PROFILE_DIR = os.environ.get("DEEPINFER_PREFILL_CAPTURE_DIR")
 if PROFILE_DIR:
     from profile_recipe_app import register_profile_routes
 
-    register_profile_routes(app, Path(PROFILE_DIR).resolve(), LOCK, health)
+    register_profile_routes(app, Path(PROFILE_DIR).resolve(), POOL.slots, health)

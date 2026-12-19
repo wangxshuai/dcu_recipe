@@ -26,6 +26,8 @@ python -m pip install ./deepseek-recipe-python -r server-py/requirements.txt
 | 配置 | 默认值 | 用途 |
 |---|---|---|
 | `DEEPINFER_RECIPE_BACKEND` | `http://127.0.0.1:18180` | 兼容 DeepInfer 引擎地址，末尾 `/` 会被移除 |
+| `DEEPINFER_RECIPE_BACKENDS` | 未设置 | 逗号分隔的同构后端 URL，设置后优先于单一地址 |
+| `DEEPINFER_RECIPE_CONCURRENCY` | `1` | 每个后端允许同时转发的生成请求数，取正整数 |
 | `DEEPINFER_RECIPE_TOKENIZER` | 仓库内 `static/tokenizers/v41/tokenizer.json` | V4.1 tokenizer 文件，可用绝对路径覆盖 |
 | `DEEPINFER_RECIPE_TIMEOUT` | `21600` 秒 | 一次完整后端生成的等待时间，必须是正有限数 |
 
@@ -58,6 +60,18 @@ python -m uvicorn deepinfer_app:app --app-dir server-py \
 上述命令和启动脚本均为启动、错误和访问日志添加服务器本地时间，精确到毫秒。
 流式请求的访问日志在发送响应头时记录，首字延迟需以客户端收到第一段非空生成文本为准。
 
+### 并发与副本
+
+默认单后端串行。需要并发时，在启动前按需设置以下变量。
+
+```bash
+export DEEPINFER_RECIPE_CONCURRENCY=4
+# 仅配置多个同构副本时需要下一行
+export DEEPINFER_RECIPE_BACKENDS=http://127.0.0.1:18180,http://127.0.0.1:18181
+```
+
+聊天与 `/generate` 共用额度。优先选在途请求最少的后端，同等负载轮转。上述两个副本共可转发 8 个请求，额满后排队。一个流始终使用同一副本，断开即释放前端额度。请只启动一个 uvicorn worker，实际批量执行能力由引擎决定。
+
 ## 健康检查和请求
 
 ```bash
@@ -67,8 +81,7 @@ curl -sS http://127.0.0.1:18177/v1/chat/completions \
   -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"中国的首都是哪里？"}],"max_tokens":32,"temperature":0}'
 ```
 
-健康检查成功时包含 `mock: false`、`engine_mode: "serial"` 和后端健康信息；
-后端连接失败时返回503。支持以下接口：
+健康检查保留 `backend`（首个后端），多副本时另列 `backends`。前端的 `engine_mode` 为 `serial` 或 `concurrent`，`backend_concurrency` 为单副本额度，`backend_inflight` 按配置顺序列出在途数。后端不可达或能力不一致时健康检查返回 503。支持以下接口：
 
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
@@ -111,16 +124,15 @@ curl -N http://127.0.0.1:18177/generate -H 'Content-Type: application/json' \
   -d '{"input_ids":[123,456],"sampling_params":{"max_new_tokens":32,"temperature":0,"ignore_eos":true},"stream":true}'
 ```
 
-该入口与聊天请求共用串行锁，将输入 ID 原样交给 `/infer_stream`，不加模板或 BOS。
+该入口将输入 ID 原样交给 `/infer_stream`，不加模板或 BOS。
 每条 SSE 的 `meta_info.completion_tokens` 为累计输出数，`token_id` 即时传递原始 ID（含 EOS）。
 结束事件包含 `output_ids` 和 `meta_info.finish_reason`，随后发送 `[DONE]`。
-日志 `RECIPE_GENERATE` 以秒记录等待串行锁的 `wait_s`（不含健康检查和校验），以及从获取锁至首个 ID 的 `first_s`。
+日志 `RECIPE_GENERATE` 记录请求 `id`、从 0 开始的副本序号 `backend_index`、等待前端额度的 `wait_s`（不含健康检查和校验），以及从取得额度到首个 ID 的 `first_s`（含后端排队）。时间单位为秒。
 
 ## 聊天接口执行方式和限制
 
 - 前端用 `DeepseekV41Encoding` 编码 prompt，要求恰有一个前导 BOS，再把 token IDs 交给引擎。
 - 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
-- 生成过程由进程内锁串行执行。单个前端进程应使用一个 uvicorn worker；多个进程不共享此锁，不能据此宣称引擎支持并发调度。
 - `stream=false` 通过 `/infer` 返回 JSON。后端健康信息包含 `token_streaming: true` 时，`stream=true` 通过 `/infer_stream` 接收增量 token，再编码为客户端 SSE。旧版后端沿用缓冲 SSE。可用 `curl -N` 查看输出。
 - 当前不支持协议 logprobs、正则约束、思考 token 预算和非默认的重复、频率或存在惩罚。
 - 后端只返回 token IDs；适配器按 token ID 处理实际结束 EOS 并计入用量，其余 token 由 recipe 的 Rust StreamProcessor 解码和解析，不依赖后端 raw_text。
@@ -129,6 +141,8 @@ curl -N http://127.0.0.1:18177/generate -H 'Content-Type: application/json' \
 
 
 ## Prefill 采样
+
+采样仅支持单一后端且 `DEEPINFER_RECIPE_CONCURRENCY=1`。多副本或并发模式请先取消设置 `DEEPINFER_PREFILL_CAPTURE_DIR`。
 
 前端和 DeepInfer worker 设置相同的 `DEEPINFER_PREFILL_CAPTURE_DIR`。后端需安装匹配的采样 hook、将请求路由到首个 CP 组，并按 `armed.json` 写出各 rank 的 `rank-N.json` 或 `rank-N.json.gz`，并写出 `rank-N.clock.json`。采样时用单个 uvicorn worker 监听 `127.0.0.1`，保持服务空闲并串行发送一条请求。
 

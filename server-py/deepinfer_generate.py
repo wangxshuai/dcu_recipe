@@ -1,13 +1,14 @@
 """Opt-in Recipe token-ID streaming on the normal DeepInfer inference path."""
+import asyncio
 import json
 import math
 from contextlib import aclosing
 from time import perf_counter
 
 import httpx
+import orjson
 from fastapi import Request
-from fastapi.responses import StreamingResponse
-from main import RequestError, sse_frame
+from main import InferenceStreamingResponse, RequestError, sse_frame
 
 
 def encode_generation(body, backend):
@@ -45,33 +46,42 @@ def encode_generation(body, backend):
                 temperature=temperature, ignore_eos=ignore_eos)
 
 
-def register_generate(app, lock, health, read_events, backend_url, timeout):
+def encode_payload(payload, backend):
+    body = encode_generation(payload, backend)
+    return orjson.dumps(body), len(body["prompt_token_ids"])
+
+
+def register_generate(app, pool, health, read_events, timeout):
     @app.post("/generate", include_in_schema=False)
     async def generate(request: Request):
         if not request.client or request.client.host not in ("127.0.0.1", "::1"):
             raise RequestError("Not found", 404)
         try:
-            payload = await request.json()
+            payload = orjson.loads(await request.body())
         except (ValueError, UnicodeError) as exc:
             raise RequestError("Invalid JSON body") from exc
-        body = encode_generation(payload, (await health())["backend"])
+        # Do the long ID scan off the event loop before claiming a generation slot.
+        data, prompt_tokens = await asyncio.to_thread(encode_payload, payload, (await health())["backend"])
 
         async def stream():
             output = []
             first = None
             locked = None
+            index = None
             meta = dict(completion_tokens=0, cached_tokens=None, num_retractions=None)
             try:
                 waiting = perf_counter()
-                async with lock:
+                async with pool.acquire() as backend_url:
                     locked = perf_counter()
-                    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-                        req = client.stream("POST", backend_url + "/infer_stream", json=body)
+                    index = pool.urls.index(backend_url)
+                    async with pool.client() as client:
+                        req = client.stream("POST", backend_url + "/infer_stream", content=data, timeout=timeout,
+                                            headers={"Content-Type": "application/json"})
                         async with aclosing(read_events(req)) as events:
                             async for ev in events:
                                 packet = {"meta_info": meta}
                                 if ev["type"] == "ready":
-                                    if ev["prompt_tokens"] != len(body["prompt_token_ids"]):
+                                    if ev["prompt_tokens"] != prompt_tokens:
                                         raise RequestError("DeepInfer prompt length mismatch", 502)
                                     meta.update(prompt_tokens=ev["prompt_tokens"], id=ev.get("request_id"))
                                 elif ev["type"] == "token":
@@ -93,8 +103,8 @@ def register_generate(app, lock, health, read_events, backend_url, timeout):
                 yield sse_frame(None, json.dumps({"error": message}))
             finally:
                 print("RECIPE_GENERATE", json.dumps(dict(
-                    id=meta.get("id"), prompt=meta.get("prompt_tokens"), generated=len(output),
+                    id=meta.get("id"), backend_index=index, prompt=meta.get("prompt_tokens"), generated=len(output),
                     wait_s=None if locked is None else locked - waiting, first_s=first,
                     finish_reason=meta.get("finish_reason"))), flush=True)
 
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+        return InferenceStreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

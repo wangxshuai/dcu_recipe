@@ -255,6 +255,7 @@ def create_app(
     infer: Inference = mock_inference, *, options: ConversionOptions | None = None,
     output_tokenizer: Tokenizer | None = None,
     prepare: Callable[..., PreparedRequest] = prepare_request,
+    lifespan=None,
 ) -> FastAPI:
     """Create a server using an asynchronous inference iterator.
 
@@ -269,7 +270,7 @@ def create_app(
     The backend owns cancellation protection for asynchronous cleanup inside
     its own iterator. The server protects the explicit aclose() call.
     """
-    app = FastAPI(title="deepseek-recipe", version="0.1.0")
+    app = FastAPI(title="deepseek-recipe", version="0.1.0", lifespan=lifespan)
 
     @app.exception_handler(ConversionError)
     async def conversion_error_handler(_request: Request, exc: ConversionError) -> Response:
