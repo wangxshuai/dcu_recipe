@@ -4,6 +4,7 @@ import base64
 import os
 import math
 import json
+from contextlib import aclosing
 from pathlib import Path
 
 import httpx
@@ -75,12 +76,11 @@ def stream_backend(client, body):
     return read_backend_stream(client.stream("POST", BACKEND_URL + "/infer_stream", json=body))
 
 
-async def read_backend_stream(stream, *, observe=None):
+async def read_backend_events(stream):
     """Validate the private DeepInfer SSE protocol for either request encoding."""
     async with stream as response:
         await check_backend_response(response)
         ready = False
-        pending_eos = False
         token_count = 0
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
@@ -96,32 +96,40 @@ async def read_backend_stream(stream, *, observe=None):
                 raise RequestError(event.get("message", "DeepInfer generation failed"), 502)
             if not ready and kind == "ready" and type(event.get("prompt_tokens")) is int and event["prompt_tokens"] > 0:
                 ready = True
-                if observe is not None:
-                    observe(event)
+            elif ready and kind == "token" and type(event.get("id")) is int and event["id"] >= 0:
+                token_count += 1
+            elif (ready and kind == "finish" and token_count > 0
+                  and type(event.get("generated_tokens")) is int and event["generated_tokens"] == token_count
+                  and event.get("finish_reason") in ("stop", "length")):
+                yield event
+                return
+            else:
+                raise RequestError("Invalid DeepInfer stream event", 502)
+            yield event
+        raise RequestError("DeepInfer stream closed before completion", 502)
+
+
+async def read_backend_stream(stream, *, observe=None):
+    """Only chat decoding needs to distinguish terminal EOS from an interior ID."""
+    pending_eos = False
+    async with aclosing(read_backend_events(stream)) as events:
+        async for event in events:
+            if observe is not None:
+                observe(event)
+            if event["type"] == "ready":
                 yield InferenceChunk.ready(prompt_usage=PromptUsage(prompt_tokens=event["prompt_tokens"]),
                                            system_fingerprint="deepinfer-hcu-recipe")
-            elif ready and kind == "token" and type(event.get("id")) is int and event["id"] >= 0:
-                token_id = event["id"]
-                token_count += 1
-                if observe is not None:
-                    observe(event)
+            elif event["type"] == "token":
                 if pending_eos:
                     yield InferenceChunk.tokens([1])
-                pending_eos = token_id == 1
+                pending_eos = event["id"] == 1
                 if not pending_eos:
-                    yield InferenceChunk.tokens([token_id])
-            elif (ready and kind == "finish" and token_count > 0
-                  and event.get("generated_tokens") == token_count and event.get("finish_reason") in ("stop", "length")):
-                if observe is not None:
-                    observe(event)
+                    yield InferenceChunk.tokens([event["id"]])
+            else:
                 stopped = event["finish_reason"] == "stop"
                 if pending_eos:
                     yield InferenceChunk.text("", token_count=1) if stopped else InferenceChunk.tokens([1])
                 yield InferenceChunk.finish(InferenceFinishReason.Stop if stopped else InferenceFinishReason.Length)
-                return
-            else:
-                raise RequestError("Invalid DeepInfer stream event", 502)
-        raise RequestError("DeepInfer stream closed before completion", 502)
 
 
 async def deepinfer_inference(request: PreparedRequest):
@@ -180,6 +188,11 @@ async def health():
     backend = response.json()
     mode = "incremental token SSE" if backend.get("token_streaming") is True else "buffered SSE after real generation"
     return {"frontend": "dcu_recipe", "mock": False, "backend": backend, "engine_mode": "serial", "streaming": mode}
+
+if os.environ.get("DEEPINFER_RECIPE_ENABLE_GENERATE") == "1":
+    from deepinfer_generate import register_generate
+
+    register_generate(app, LOCK, health, read_backend_events, BACKEND_URL, BACKEND_TIMEOUT)
 
 PROFILE_DIR = os.environ.get("DEEPINFER_PREFILL_CAPTURE_DIR")
 if PROFILE_DIR:

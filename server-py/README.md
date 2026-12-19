@@ -100,7 +100,23 @@ curl -N http://127.0.0.1:18177/v1/chat/completions \
 - 启用思考时用 `tool_choice: "auto"`。关闭思考后还可用 `required` 或指定函数。`none` 禁用工具。客户端按 `index` 拼接 SSE 中的 `delta.tool_calls`，等到 `finish_reason: "tool_calls"` 后校验并执行。下一轮原样追加 assistant 消息（保留 `reasoning_content` 和 `tool_calls`），再为每次调用追加 `{"role":"tool","tool_call_id":"对应的调用 ID","content":"工具结果"}`。服务不会执行函数。
 - `strict: true` 校验工具参数，`parallel_tool_calls: false` 限制每轮至多一次调用。`response_format` 可用 `json_object`（提示词需包含 JSON）或 `json_schema`。这些检查在生成后进行，未启用逐 token 约束解码。SSE 暂存需要校验的部分，校验失败返回错误事件，非流式返回 502。
 
-## 执行方式和限制
+## 本机原始 token 生成
+
+在启动前设置 `DEEPINFER_RECIPE_ENABLE_GENERATE=1`，并在 uvicorn 命令中添加
+`--no-proxy-headers`。默认不注册 `POST /generate`。仅允许回环客户端访问，勿将此路径转发到外网。
+后端需在健康信息中声明 `token_ids`、`ignore_eos` 和流式能力。
+
+```bash
+curl -N http://127.0.0.1:18177/generate -H 'Content-Type: application/json' \
+  -d '{"input_ids":[123,456],"sampling_params":{"max_new_tokens":32,"temperature":0,"ignore_eos":true},"stream":true}'
+```
+
+该入口与聊天请求共用串行锁，将输入 ID 原样交给 `/infer_stream`，不加模板或 BOS。
+每条 SSE 的 `meta_info.completion_tokens` 为累计输出数，`token_id` 即时传递原始 ID（含 EOS）。
+结束事件包含 `output_ids` 和 `meta_info.finish_reason`，随后发送 `[DONE]`。
+日志 `RECIPE_GENERATE` 以秒记录等待串行锁的 `wait_s`（不含健康检查和校验），以及从获取锁至首个 ID 的 `first_s`。
+
+## 聊天接口执行方式和限制
 
 - 前端用 `DeepseekV41Encoding` 编码 prompt，要求恰有一个前导 BOS，再把 token IDs 交给引擎。
 - 每次请求先读取引擎健康信息，按上下文容量和引擎输出上限解析 `max_tokens`；显式超过引擎上限会报错。
