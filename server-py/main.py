@@ -28,6 +28,7 @@ from deepseek_recipe import (
     MessagesResponse,
     ModelVersion,
     OpenCvImagePreprocessor,
+    PromptUsage,
     ReqwestImageFetcher,
     ResponsesRequest,
     ResponsesResponse,
@@ -96,7 +97,7 @@ class PreparedRequest:
         return self.conversation_request.inference_options
 
 
-Inference = Callable[[PreparedRequest], AsyncIterator[InferenceChunk]]
+Inference = Callable[[PreparedRequest], AsyncIterator[InferenceChunk | PromptUsage]]
 
 
 class RequestError(Exception):
@@ -178,6 +179,24 @@ async def mock_inference(request: PreparedRequest) -> AsyncIterator[InferenceChu
     yield InferenceChunk.finish(finish_reason=InferenceFinishReason.Stop)
 
 
+def with_final_prompt_usage(protocol: str, text: str, prompt: PromptUsage) -> str:
+    """Update terminal SSE usage when the backend learns cache hits after ready."""
+    data = json.loads(text)
+    usage = data.get("response", data).get("usage")
+    if usage is None:
+        return text
+    hits = prompt.prompt_cache_hit_tokens
+    misses = prompt.prompt_tokens - hits
+    if protocol == "chat_completions":
+        usage.update(prompt_cache_hit_tokens=hits, prompt_cache_miss_tokens=misses)
+        usage["prompt_tokens_details"]["cached_tokens"] = hits
+    elif protocol == "responses":
+        usage["input_tokens_details"]["cached_tokens"] = hits
+    elif protocol == "messages":
+        usage.update(cache_read_input_tokens=hits, input_tokens=misses)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 async def response_body(
     request: PreparedRequest, infer: Inference, output_tokenizer: Tokenizer | None = None
 ) -> AsyncIterator[str]:
@@ -190,6 +209,7 @@ async def response_body(
     response = None if request.stream and guard is None else response_type(response_id, model, int(time()), 0, 0)
     pending = []
     inference = None
+    final_usage = None
     try:
         inference = aiter(infer(request))
         while True:
@@ -198,10 +218,17 @@ async def response_body(
             except StopAsyncIteration:
                 chunks = processor.finish()
             else:
+                # The Rust processor snapshots prompt usage at ready. Accept a
+                # late snapshot without delaying role or content events.
+                if isinstance(chunk, PromptUsage):
+                    final_usage = chunk
+                    continue
                 chunks = processor.push(chunk)
             for output in chunks:
                 if request.stream:
                     text = output.to_json()
+                    if final_usage is not None:
+                        text = with_final_prompt_usage(request.protocol, text, final_usage)
                     frame = sse_frame(response_type.sse_event_name(output), text)
                     if guard is not None and (pending or guard.hold(json.loads(text))):
                         pending.append(frame)

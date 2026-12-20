@@ -16,8 +16,10 @@ def request_body(protocol, stream=False):
 
 @pytest.mark.parametrize("protocol", ["chat/completions", "responses", "messages"])
 @pytest.mark.parametrize(("stream", "backend_streaming"), [(False, True), (True, True), (True, False)])
-def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream, backend_streaming):
+@pytest.mark.parametrize("cached", [None, 4])
+def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream, backend_streaming, cached):
     original = httpx.AsyncClient
+    extra = {} if cached is None else {"cached_tokens": cached}
     captured = []
     def engine(request):
         if request.url.path == "/health":
@@ -30,10 +32,10 @@ def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream, bac
         if stream and backend_streaming:
             events = [dict(type="ready", prompt_tokens=len(body["prompt_token_ids"]))]
             events.extend(dict(type="token", id=token) for token in ids)
-            events.append(dict(type="finish", finish_reason="stop", generated_tokens=len(ids)))
+            events.append(dict(type="finish", finish_reason="stop", generated_tokens=len(ids), **extra))
             frames = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
             return httpx.Response(200, headers={"Content-Type":"text/event-stream"}, text=frames)
-        return httpx.Response(200,json={"token_ids":ids,
+        return httpx.Response(200,json={"token_ids":ids, **extra,
             "generated_tokens":len(ids),"prompt_tokens":len(body["prompt_token_ids"]),"finite_logprobs":True,"finish_reason":"stop"})
     def client(**kwargs):
         return original(transport=httpx.MockTransport(engine),**kwargs)
@@ -52,13 +54,31 @@ def test_real_rust_to_token_http_and_response(monkeypatch, protocol, stream, bac
                 else:
                     fragments = [e["delta"].get("text", "") for e in events if e["type"] == "content_block_delta"]
                 assert "".join(fragments) == "北京。"
+                usage = [e.get("response", e)["usage"] for e in events if e.get("response", e).get("usage")][-1]
             else:
                 payload = response.json()
                 assert "北京" in json.dumps(payload, ensure_ascii=False)
                 usage_key = "completion_tokens" if protocol == "chat/completions" else "output_tokens"
                 assert payload["usage"][usage_key] == len(bridge.TOKENIZER.encode("北京。")) + 1
+                usage = payload["usage"]
+            hits = cached or 0
+            if protocol == "chat/completions":
+                assert usage["prompt_tokens_details"]["cached_tokens"] == usage["prompt_cache_hit_tokens"] == hits
+                assert usage["prompt_cache_miss_tokens"] == usage["prompt_tokens"] - hits
+            elif protocol == "responses":
+                assert usage["input_tokens_details"]["cached_tokens"] == hits
+            else:
+                assert usage["cache_read_input_tokens"] == hits
+                assert usage["input_tokens"] == len(captured[0]["prompt_token_ids"]) - hits
     asyncio.run(run())
     assert len(captured)==1
+
+
+@pytest.mark.parametrize("count", [-1, 100, True, "4", 1.5])
+def test_invalid_backend_cache_counts_are_not_forwarded(count):
+    with pytest.raises(RequestError) as err:
+        bridge.validate_cache_count(count, 10)
+    assert err.value.status_code == 502
 
 
 def test_model_alias_rejects_v4():
