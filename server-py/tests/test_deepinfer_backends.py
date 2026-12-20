@@ -5,10 +5,63 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from deepinfer_backends import BackendPool
+from deepinfer_backends import BackendPool, prefix_keys
 
 
 class BackendPoolTests(unittest.IsolatedAsyncioTestCase):
+    def test_prefix_checkpoints_have_one_unmatched_token_and_no_raw_ids(self):
+        backend = dict(prefix_cache_stride=4096, prefill_chunk_size=65536)
+        ids = list(range(4096))
+        self.assertEqual(prefix_keys(ids, backend), ())
+        self.assertEqual(prefix_keys(ids * 2, {}), ())
+        self.assertEqual(prefix_keys(ids * 2, dict(prefix_cache_stride=0)), ())
+        self.assertEqual(prefix_keys(ids * 17, backend), ())
+        keys = prefix_keys(ids + [18] * 128, backend)
+        self.assertEqual([len(k) for k in keys], [16])
+        self.assertEqual(keys, prefix_keys(ids + [20] * 128, backend))
+        self.assertNotEqual(keys, prefix_keys(ids[::-1] + [18] * 128, backend))
+        self.assertEqual(keys, prefix_keys(ids * 2 + [1], backend)[1:])
+
+    async def test_prefer_longest_checkpoint_but_do_not_queue_behind_busy_replica(self):
+        pool = BackendPool({"DEEPINFER_RECIPE_BACKENDS": "http://one,http://two"})
+        keys = prefix_keys(list(range(9)), dict(prefix_cache_stride=4))
+        pool.remember(pool.urls[0], keys[1:], 0)
+        pool.remember(pool.urls[1], keys, None)
+        async with pool.acquire(keys) as selected:
+            self.assertEqual(selected, pool.urls[0])
+        pool.remember(pool.urls[1], keys, 0)
+        for _ in range(2):
+            async with pool.acquire(keys) as selected:
+                self.assertEqual(selected, pool.urls[1])
+                async with pool.acquire(keys) as spill:
+                    self.assertEqual(spill, pool.urls[0])
+
+    async def test_hints_are_bounded_and_invalidated_on_restart(self):
+        pool = BackendPool({"DEEPINFER_RECIPE_BACKENDS": "http://one,http://two"})
+        url = pool.urls[0]
+        state = dict(engine_pid=10, prefix_cache_stride=1, prefix_cache_entries=64)
+
+        async def get(*args, **kwargs):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: state)
+
+        client = SimpleNamespace(get=get)
+        await pool.backend_health(client, url)
+        for i in range(65):
+            pool.remember(url, [i], 0)
+        self.assertEqual(list(pool._prefixes[0]), list(range(1, 65)))
+        pool.remember(url, [1], 1)
+        for i in range(65, 150):
+            pool.remember(url, [i], 0)
+        self.assertEqual(list(pool._frequent[0]), [1])
+        self.assertEqual(len(pool._prefixes[0]), 63)
+        pool.next_index = 1
+        async with pool.acquire([1]) as selected:
+            self.assertEqual(selected, url)
+        state["engine_pid"] += 1
+        await pool.backend_health(client, url)
+        self.assertFalse(pool._prefixes[0])
+        self.assertFalse(pool._frequent[0])
+
     async def test_concurrent_probes_share_only_inflight_work_and_live_checks_bypass_it(self):
         pool = BackendPool({})
         url = pool.urls[0]

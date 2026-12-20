@@ -8,6 +8,7 @@ from time import perf_counter
 import httpx
 import orjson
 from fastapi import Request
+from deepinfer_backends import prefix_keys
 from main import InferenceStreamingResponse, RequestError, sse_frame
 
 
@@ -48,7 +49,8 @@ def encode_generation(body, backend):
 
 def encode_payload(payload, backend):
     body = encode_generation(payload, backend)
-    return orjson.dumps(body), len(body["prompt_token_ids"])
+    ids = body["prompt_token_ids"]
+    return orjson.dumps(body), len(ids), prefix_keys(ids, backend)
 
 
 def register_generate(app, pool, health, read_events, timeout):
@@ -61,7 +63,7 @@ def register_generate(app, pool, health, read_events, timeout):
         except (ValueError, UnicodeError) as exc:
             raise RequestError("Invalid JSON body") from exc
         # Do the long ID scan off the event loop before claiming a generation slot.
-        data, prompt_tokens = await asyncio.to_thread(encode_payload, payload, (await health())["backend"])
+        data, prompt_tokens, keys = await asyncio.to_thread(encode_payload, payload, (await health())["backend"])
 
         async def stream():
             output = []
@@ -71,7 +73,7 @@ def register_generate(app, pool, health, read_events, timeout):
             meta = dict(completion_tokens=0, cached_tokens=None, num_retractions=None)
             try:
                 waiting = perf_counter()
-                async with pool.acquire() as backend_url:
+                async with pool.acquire(keys) as backend_url:
                     locked = perf_counter()
                     index = pool.urls.index(backend_url)
                     async with pool.client() as client:
@@ -92,10 +94,11 @@ def register_generate(app, pool, health, read_events, timeout):
                                     meta["completion_tokens"] = len(output)
                                 else:
                                     meta["finish_reason"] = ev["finish_reason"]
+                                    meta["cached_tokens"] = ev.get("cached_tokens")
+                                    pool.remember(backend_url, keys, ev.get("cached_tokens"))
                                     packet["output_ids"] = output
-                                for key in ("cached_tokens", "num_retractions"):
-                                    if key in ev:
-                                        meta[key] = ev[key]
+                                if "num_retractions" in ev:
+                                    meta["num_retractions"] = ev["num_retractions"]
                                 yield sse_frame(None, json.dumps(packet, separators=(",", ":")))
                 yield sse_frame(None, "[DONE]")
             except (httpx.HTTPError, RequestError) as exc:
@@ -105,6 +108,6 @@ def register_generate(app, pool, health, read_events, timeout):
                 print("RECIPE_GENERATE", json.dumps(dict(
                     id=meta.get("id"), backend_index=index, prompt=meta.get("prompt_tokens"), generated=len(output),
                     wait_s=None if locked is None else locked - waiting, first_s=first,
-                    finish_reason=meta.get("finish_reason"))), flush=True)
+                    finish_reason=meta.get("finish_reason"), cached_tokens=meta.get("cached_tokens"))), flush=True)
 
         return InferenceStreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

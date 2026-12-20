@@ -70,7 +70,9 @@ export DEEPINFER_RECIPE_CONCURRENCY=4
 export DEEPINFER_RECIPE_BACKENDS=http://127.0.0.1:18180,http://127.0.0.1:18181
 ```
 
-聊天与 `/generate` 共用额度。优先选在途请求最少的后端，同等负载轮转。上述两个副本共可转发 8 个请求，额满后排队。一个流始终使用同一副本，断开即释放前端额度。请只启动一个 uvicorn worker，实际批量执行能力由引擎决定。
+聊天与 `/generate` 共用额度。优先选在途请求最少的后端，同等负载时优先匹配最长的历史前缀，其余情况轮转。上述两个副本共可转发 8 个请求，额满后排队。一个流始终使用同一副本，断开即释放前端额度。请只启动一个 uvicorn worker，实际批量执行能力由引擎决定。
+
+后端在 `/health` 声明相同的正数 `prefix_cache_stride` 时，Recipe 自动为纯文本请求启用前缀路由。每个副本最多保留 `prefix_cache_entries` 条摘要（缺省 32），只用于选路。命中数由引擎返回，Chat 查看最终 `usage.prompt_cache_hit_tokens` 和 `usage.prompt_cache_miss_tokens`，`/generate` 查看结束事件的 `meta_info.cached_tokens`（旧引擎未上报时为 `null`）。
 
 ## 健康检查和请求
 

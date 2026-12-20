@@ -48,7 +48,8 @@ def test_unsupported_backend(key):
     assert err.value.status_code == 503
 
 
-def test_loopback_gating_immediate_eos_and_finish(monkeypatch, capsys):
+@pytest.mark.parametrize("cached", [None, 0, 1])
+def test_loopback_gating_immediate_eos_and_finish(monkeypatch, capsys, cached):
     client = httpx.AsyncClient
     resumed = False
 
@@ -59,7 +60,10 @@ def test_loopback_gating_immediate_eos_and_finish(monkeypatch, capsys):
             yield b'data: {"type":"token","id":1}\n\n'
             resumed = True
             yield b'data: {"type":"token","id":3}\n\n'
-            yield b'data: {"type":"finish","generated_tokens":2,"finish_reason":"length"}\n\n'
+            finish = dict(type="finish", generated_tokens=2, finish_reason="length")
+            if cached is not None:
+                finish["cached_tokens"] = cached
+            yield f"data: {json.dumps(finish)}\n\n".encode()
 
     def engine(request):
         assert request.url.path == "/infer_stream"
@@ -93,6 +97,7 @@ def test_loopback_gating_immediate_eos_and_finish(monkeypatch, capsys):
             assert finish["output_ids"] == [1, 3]
             assert finish["meta_info"]["finish_reason"] == "length"
             assert finish["meta_info"]["completion_tokens"] == 2
+            assert finish["meta_info"]["cached_tokens"] == cached
             assert await anext(it) == "data: [DONE]\n\n"
         assert not pool.slots.locked()
 
@@ -102,6 +107,7 @@ def test_loopback_gating_immediate_eos_and_finish(monkeypatch, capsys):
     assert record["id"] == "r1" and record["prompt"] == record["generated"] == 2
     assert record["first_s"] >= 0 and record["wait_s"] >= 0
     assert record["backend_index"] == 0
+    assert record["cached_tokens"] == cached
 
 
 @pytest.mark.parametrize("with_lifespan", [False, True])
